@@ -45,6 +45,9 @@ env:
   KERNEL_TAG: MMI-W1VV36H.7-21-5
   DEVICE_BRANCH: android-16-release-w1vv36h.7-21-5
   CLANG_VERSION: r487747c
+  # Must match the stock kernel version string, otherwise vendor .ko vermagic
+  # mismatch and modules will refuse to load.
+  LOCALVERSION: "-android14-11-g32fd20834ef3-ab13251582"
   WORKDIR: /mnt/build
   OUT: /mnt/build/out
 
@@ -166,6 +169,8 @@ jobs:
         run: |
           cd "$WORKDIR"
 
+          # AVB/vbmeta are disabled on this device: a raw kernel-only boot.img
+          # is accepted without avbtool signing or padding.
           # stock boot.img uses lz4 legacy frame; -l selects legacy format
           lz4 -l -12 "$OUT/arch/arm64/boot/Image" "$OUT/Image.lz4"
 
@@ -194,6 +199,7 @@ jobs:
             ${{ env.OUT }}/arch/arm64/boot/Image
             ${{ env.OUT }}/.config
             ${{ env.OUT }}/System.map
+            ${{ env.OUT }}/Module.symvers
           if-no-files-found: error
           retention-days: 7
 
