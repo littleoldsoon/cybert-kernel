@@ -1,462 +1,3 @@
-新会话
-Ctrl
-+
-N
-
-插件
-
-自动化任务
-
-
-上下文洞察
-
-
-更多
-工作区
-
-
-
-
-展开其余 2 个会话
-展开其余 40 个会话
-自定义 Android 内核开发
-
-
-
-
-
-
-
-对话
-
-轨迹
-
-
-加载更早
-先沉淀一下推进计划的md文档。
-纪律：该文档保持热更新，保持唯一，避免创建其他相似文档
-01:36
-
-已完成
-已完成，用时 1分24秒
-推进计划已整理成唯一文档：
-
-推进计划.md
-
-内容
-状态看板：源码、config、moto_swap 冲突、workflow、KMI gate、真机验证各自的状态
-已定决策：只做 boot.img 级迭代；moto_swap 不碰；已丢弃的 feature 不再回讨论
-阶段计划：P0 基线 → P1 低风险 → P2 中低 → P3 f2fs 锁 → P4 编译器实验 → P5 不做
-第一阶段：build-cybert-phase1.yml 的输入、流程、边界、首跑注意事项
-第二阶段阻塞：完整 kernel_platform Kleaf 工作区，以及 A/B/C 三种获取路径
-KMI gate：刷机前用原厂 vendor .ko 的 __versions CRC 对比
-风险/未决：GKI smoke 不可刷、D: 空间、Bazel 工作区、moto_swap 冲突、6.1.193 合并冲突等
-热更新规则：只改这一份；每次变更记一行；事实进 KERNEL-BASELINE.md，feature 细节进 内核移植参考信息.md
-纪律落实
-KERNEL-BASELINE.md 顶部已加指针：计划看 推进计划.md，本文件只记事实
-内核移植参考信息.md 顶部已加指针：计划看 推进计划.md，本文件只记 feature/取舍
-没有创建其他 *计划*.md / roadmap 文档
-计划里的 P0–P5（feature 批次）和“第一/第二阶段”（构建阶段）已明确区分，避免编号混淆
-当前最关键的下一步仍是：先跑第一阶段 workflow，同时确认完整 kernel_platform 工作区怎么提供给 Actions；在这之前不写“完整设备内核 build” workflow，避免又出一个跑不起来的 YAML。
-
-
-已编辑 推进计划.md
-+212
--0
-
-推进计划.md
-唯一推进计划：状态看板、已定决策、P0–P5 阶段、第一阶段 workflow、第二阶段阻塞、KMI gate、风险与热更新规则
-
-
-
-
-
-
-
-
-
-用量 3.7M tok
-01:37
-github action抛错：
-```
-Run mkdir -p "$WORKDIR"
-  mkdir -p "$WORKDIR"
-  cd "$WORKDIR"
-  
-  git clone --depth 1 --single-branch --branch "$KERNEL_TAG" \
-    https://github.com/MotorolaMobilityLLC/kernel-mtk.git kernel-6.1
-  
-  git clone --depth 1 --single-branch --branch "$DEVICE_BRANCH" \
-    https://github.com/MotorolaMobilityLLC/kernel-kernel_device_modules-6.1.git \
-    kernel_device_modules-6.1
-  
-  du -sh kernel-6.1 kernel_device_modules-6.1
-  shell: /usr/bin/bash -e {0}
-  env:
-    KERNEL_TAG: MMI-W1VV36H.7-21-5
-    DEVICE_BRANCH: android-16-release-w1vv36h.7-21-5
-    CLANG_VERSION: r487747c
-    WORKDIR: /mnt/build
-    OUT: /mnt/build/out
-mkdir: cannot create directory ‘/mnt/build’: Permission denied
-Error: Process completed with exit code 1.
-```
-01:43
-
-已完成
-已完成，用时 30秒
-错误原因：maximize-build-space 把 build-root: /mnt/build 创建成 root 所有，而后续步骤以 runner 用户执行，所以 mkdir -p /mnt/build 直接 Permission denied。
-
-已修复：在 free-disk 之后、所有 build 步骤之前加了一步，把 /mnt/build 交给 job user：
-
-yaml
-
-
-- name: Fix build root ownership
-  run: |
-    sudo mkdir -p "$WORKDIR"
-    sudo chown -R "$(id -u):$(id -g)" "$WORKDIR" || sudo chmod -R 0777 "$WORKDIR"
-    touch "$WORKDIR/.write-test"
-    rm -f "$WORKDIR/.write-test"
-    ls -ld "$WORKDIR"
-更新后的文件：
-
-build-cybert-phase1.yml
-
-同步更新了推进计划的状态与首跑问题记录：
-
-推进计划.md
-
-现在可以直接重跑 workflow_dispatch 的 stock。如果还报权限错误，说明这个 runner 上 /mnt/build 是特殊挂载，下一步就改成：
-
-yaml
-
-
-WORKDIR: /mnt/build/cybert
-并在 chown 后显式 mkdir -p /mnt/build/cybert，或者把 maximize-build-space 的 build-root 改成 runner 自己拥有的子目录。
-
-
-
-
-
-
-
-
-用量 2.6M tok
-01:43
-在download asop clang阶段抛错：
-```
-tar: bin/llvm-strings: Cannot write: No space left on device
-tar: bin/llvm-symbolizer: Cannot write: No space left on device
-```
-02:07
-
-已完成
-已完成，用时 1分14秒
-根因不是 clang 太大，而是 maximize-build-space 的输入名写错了：
-
-我写的是 build-root，但这个 action 没有这个参数；
-正确参数是 build-mount-path；
-写错不会报错，action 会静默忽略，默认把 LVM 构建卷挂到 $GITHUB_WORKSPACE；
-于是 /mnt/build 只是 root 分区上的普通目录，而 action 只给 root 留了 root-reserve-mb 的余量（之前 2048MB），clang 解压到一半就 No space left on device。
-已修复：
-
-yaml
-
-
-- name: Free disk space
-  uses: easimon/maximize-build-space@master
-  with:
-    root-reserve-mb: 4096
-    temp-reserve-mb: 1024
-    swap-size-mb: 4096
-    build-mount-path: /mnt/build          # 关键：不是 build-root
-    build-mount-path-ownership: runner:runner
-    remove-dotnet: true
-    remove-android: true
-    remove-haskell: true
-    remove-codeql: true
-    remove-docker-images: true
-同时把 root reserve 从 2GB 提到 4GB，并加了 remove-docker-images，给 apt/临时文件留余量。
-
-更新后的文件：
-
-build-cybert-phase1.yml
-
-推进计划也已同步根因和“build-root vs build-mount-path”这个坑：
-
-推进计划.md
-
-重跑 stock 前，先看日志里 Show disk 这一步的 df -h /mnt/build：正常应该接近 40–50GB；如果还是个位数 GB，说明 LVM 卷还是没挂上，先别继续跑 clang。
-
-
-
-
-
-
-
-
-用量 2.7M tok
-02:09
-产物已出，在`\.github\workflows\output`
-02:48
-
-已完成
-已完成，用时 1分26秒
-产物已核验，三个阶段都跑通了：源码 → clang → Image → boot.img。
-
-产物
-boot.img：16,748,544 B
-Image.lz4：16,744,045 B
-System.map：4,911,459 B
-核验结果：
-
-项	结果
-boot header	v4，KERNEL_SZ=16,744,045，RAMDISK_SZ=0，PAGESIZE=4096
-压缩格式	lz4_legacy，与 stock 一致
-内核版本	6.1.115
-clang	r487747c（17.0.2），与 stock 一致
-config	约 6001 项，stock 6002 项，整体非常接近
-关键差异	TRIM_UNUSED_KSYMS（stock y / 产物 n）、MODULE_SIG_PROTECT（stock y / 产物 n）
-但还不能刷
-vermagic 不匹配：产物是 6.1.115，原厂是 6.1.115-android14-11-g32fd20834ef3-ab13251582。原厂 vendor .ko 会直接拒载。
-原因：config 里 CONFIG_LOCALVERSION="" 是正常的，后缀由构建环境的 LOCALVERSION 变量提供；之前 workflow 没设这个变量。
-boot.img 没有 AVB footer / 没有补齐到 64MB：mkbootimg 只打了 kernel，stock boot 分区是 64MB 且带 VBMETA；现在这个不是设备可刷形态。
-仍是 GKI smoke：没有 Moto 设备模块/vendor_dlkm，不能当作“全硬件可启动”的最终内核。
-已修 workflow
-build-cybert-phase1.yml 已增加：
-
-yaml
-
-
-env:
-  LOCALVERSION: "-android14-11-g32fd20834ef3-ab13251582"
-并上传 Module.symvers，下一轮可以直接做 KMI CRC 对比：
-
-yaml
-
-
-${{ env.OUT }}/Module.symvers
-下一步
-重跑 stock，确认：
-
-代码块
-
-
-Linux version 6.1.115-android14-11-g32fd20834ef3-ab13251582 ...
-然后拿 Module.symvers 和原厂 vendor .ko 的 __versions 做 CRC 对比。只有 vermagic + CRC 全过，才值得讨论“GKI Image + 原厂 vendor 模块”能不能启动；在这之前不要刷。
-
-推进计划已同步产物核验和 vermagic 问题：
-
-推进计划.md
-
-
-
-
-
-
-
-
-用量 4.3M tok
-02:50
-补充：已关闭avb和vbmeta，正常不会因为内核版本差异而拒载。
-02:52
-
-已完成
-已完成，用时 1分29秒
-收到。这个修正很关键：AVB/vbmeta 关闭后，bootloader 不因内核版本差异拒载，raw boot.img 也不需要 AVB footer/padding。 我之前把“无 AVB footer”当成刷机阻塞项，判断过强；已在计划和基线里改掉。
-
-另外，我核对了一个反证，支持你的说法：
-
-stock vendor clk-mt6897.ko 的 vermagic 是
-6.1.115-android14-11-g82cb29dfa223 SMP preempt mod_unload modversions aarch64
-stock boot 内核版本是
-6.1.115-android14-11-g32fd20834ef3-ab13251582
-两者本来就不一致，但设备正常启动，所以 Moto 的模块加载路径确实不强制精确 vermagic。此前“vermagic 不匹配会拒载”的结论作废；LOCALVERSION 保留只是为了日志/版本对齐，不再当作硬门。
-
-现在 KMI gate 收敛为：
-
-从原厂 vendor_boot / vendor_dlkm 提取 .ko；
-解析每个 .ko 的 __versions（symbol name + CRC）；
-与自编内核的 Module.symvers / __crc_* 对比；
-CRC 不一致才是不刷的硬理由；vermagic 只记录，不作为拒载依据。
-已更新：
-
-推进计划.md：AVB/vbmeta 关闭、raw boot.img 可刷、vermagic 降级、KMI gate 改为 CRC 为核心
-KERNEL-BASELINE.md：新增 AVB/vbmeta 已关闭的基线事实
-build-cybert-phase1.yml：保留 LOCALVERSION，但注释说明 AVB 关闭、raw boot.img 无需签名/padding
-下一步重跑 stock 后，重点看 Module.symvers，不要再纠结 vermagic。产物虽然 raw 可刷，但仍是 GKI smoke、没有 Moto 设备模块；在 CRC 对比和模块加载验证前，还是不建议直接刷。
-
-
-
-
-
-
-
-
-用量 5.2M tok
-02:54
-产物已更新
-03:19
-
-已完成
-已完成，用时 1分10秒
-更新后的产物已核验，vermagic 已经对齐：
-
-代码块
-
-
-6.1.115-android14-11-g32fd20834ef3-ab13251582 SMP preempt mod_unload modversions aarch64
-产物状态
-项	结果
-boot.img	16,748,544 B，header v4，KERNEL_SZ=16,744,311，RAMDISK_SZ=0，PAGESIZE=4096
-压缩	lz4_legacy，与 stock 一致
-内核版本	6.1.115-android14-11-g32fd20834ef3-ab13251582
-clang	r487747c（17.0.2）
-config	2156 项 vs stock 2161 项，关键 KMI 项一致：MODVERSIONS、CFI_CLANG、LTO_NONE、ARM64_MTE、KASAN_HW_TAGS
-差异	TRIM_UNUSED_KSYMS / MODULE_SIG_PROTECT 为 n（不影响本次加载验证）
-AVB/vbmeta	已关闭；raw boot.img 不需要 footer/padding
-还缺一样关键东西
-.github/workflows/output 里目前只有：
-
-代码块
-
-
-boot.img
-Image.lz4
-System.map
-arch/arm64/boot/Image
-没有 Module.symvers，也没有 .config。 没有 Module.symvers 就没法做 KMI CRC gate。
-
-可能只是解压时只拷了这三个文件；如果 artifact 里有，补到 output/ 即可。如果没有，workflow 已经加了兜底：
-
-yaml
-
-
-- name: Ensure Module.symvers
-  run: |
-    if [ ! -s "$OUT/Module.symvers" ]; then
-      make ... modules
-    fi
-    test -s "$OUT/Module.symvers"
-下次重跑会自动生成并上传。
-
-build-cybert-phase1.yml
-推进计划.md
-下一步
-拿到 Module.symvers 后：
-
-从原厂 vendor_boot / vendor_dlkm 解出 vendor .ko；
-解析每个 .ko 的 __versions（symbol + CRC）；
-与 Module.symvers 对比；
-CRC 全过，才讨论“这个 GKI 内核 + 原厂 vendor 模块”能不能启动。
-vermagic 已经不再是问题；现在真正的门槛是 CRC。
-
-
-
-
-
-
-
-
-用量 4M tok
-03:20
-
-
-
-
-DeepSeek-V4.1-Flash
-High
-
-
-17 轮 232 步·192 tok/s
-
-56.1M tok·缓存命中 99%
-
-38%
-
-
-
-
-.github/workflows/build-cybert-phase1.yml
-
-
-
-
-1
-2
-3
-4
-5
-6
-7
-8
-9
-10
-11
-12
-13
-14
-15
-16
-17
-18
-19
-20
-21
-22
-23
-24
-25
-26
-27
-28
-29
-30
-31
-32
-33
-34
-35
-36
-37
-38
-39
-40
-41
-42
-43
-44
-45
-46
-47
-48
-49
-50
-51
-52
-53
-54
-55
-56
-57
-58
-59
-60
-61
-62
-63
-64
-65
-66
-67
-68
-69
-70
-71
-72
-73
-74
 # cybert / MT6897 — Phase 1: toolchain + GKI Image + boot.img packaging
 #
 # Scope:
@@ -531,5 +72,159 @@ jobs:
           # NOTE: the action input is build-mount-path, not build-root.
           # It mounts the LVM build volume at this path.
           build-mount-path: /mnt/build
-应用
-编辑
+          build-mount-path-ownership: runner:runner
+          remove-dotnet: true
+          remove-android: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+
+      - name: Fix build root ownership
+        run: |
+          # maximize-build-space mounts the build volume at build-mount-path;
+          # make sure the job user can write before git clone / make.
+          sudo mkdir -p "$WORKDIR"
+          sudo chown -R "$(id -u):$(id -g)" "$WORKDIR" || sudo chmod -R 0777 "$WORKDIR"
+          touch "$WORKDIR/.write-test"
+          rm -f "$WORKDIR/.write-test"
+          ls -ld "$WORKDIR"
+
+      - name: Show disk
+        run: |
+          df -h /
+          df -h /mnt/build || true
+          nproc
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev \
+            lz4 xz-utils zstd cpio rsync \
+            python3 python3-pip dwarves \
+            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
+            device-tree-compiler
+
+      - name: Checkout GKI + device tree
+        run: |
+          mkdir -p "$WORKDIR"
+          cd "$WORKDIR"
+
+          git clone --depth 1 --single-branch --branch "$KERNEL_TAG" \
+            https://github.com/MotorolaMobilityLLC/kernel-mtk.git kernel-6.1
+
+          git clone --depth 1 --single-branch --branch "$DEVICE_BRANCH" \
+            https://github.com/MotorolaMobilityLLC/kernel-kernel_device_modules-6.1.git \
+            kernel_device_modules-6.1
+
+          du -sh kernel-6.1 kernel_device_modules-6.1
+
+      - name: Download AOSP clang r487747c
+        run: |
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-${CLANG_VERSION}.tar.gz"
+          mkdir -p "$WORKDIR/clang"
+          curl -fL --retry 3 "$CLANG_URL" | tar -xz -C "$WORKDIR/clang"
+
+          CLANG_BIN="$(dirname "$(find "$WORKDIR/clang" -type f -path '*/bin/clang' | head -1)")"
+          test -x "$CLANG_BIN/clang"
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version | head -3
+
+      - name: Configure stock GKI
+        run: |
+          cd "$WORKDIR"
+          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+
+      - name: Apply low-risk config (optional)
+        if: inputs.variant == 'lowrisk'
+        run: |
+          cd "$WORKDIR"
+          kernel-6.1/scripts/config --file "$OUT/.config" \
+            -e NET_SCH_CAKE \
+            -e NET_SCH_FQ \
+            -e DEFAULT_FQ \
+            -e NTFS3_FS \
+            -e CIFS \
+            -e IP_SET \
+            -e NETFILTER_XT_SET \
+            -e RCU_LAZY \
+            -d RCU_LAZY_DEFAULT_OFF
+
+          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          # ARMv9 codegen tuning for A715
+          echo "KCFLAGS=-mcpu=cortex-a715" >> "$GITHUB_ENV"
+
+      - name: Build Image
+        run: |
+          cd "$WORKDIR"
+          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            -j"${{ inputs.jobs }}" Image
+
+          ls -lh "$OUT/arch/arm64/boot/Image"
+          file "$OUT/arch/arm64/boot/Image"
+
+      - name: Ensure Module.symvers
+        run: |
+          cd "$WORKDIR"
+          # `make Image` does not always run modpost for the module symbol table.
+          # Build modules once if Module.symvers is missing, so the KMI CRC gate
+          # has a complete symbol->CRC map.
+          if [ ! -s "$OUT/Module.symvers" ]; then
+            make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+              -j"${{ inputs.jobs }}" modules
+          fi
+          test -s "$OUT/Module.symvers"
+          wc -l "$OUT/Module.symvers"
+
+      - name: Compress Image and pack boot.img
+        run: |
+          cd "$WORKDIR"
+
+          # AVB/vbmeta are disabled on this device: a raw kernel-only boot.img
+          # is accepted without avbtool signing or padding.
+          # stock boot.img uses lz4 legacy frame; -l selects legacy format
+          lz4 -l -12 "$OUT/arch/arm64/boot/Image" "$OUT/Image.lz4"
+
+          # Fetch AOSP mkbootimg (header v4, kernel-only boot image).
+          # The full archive is needed because mkbootimg.py imports gki/.
+          mkdir -p "$WORKDIR/mkbootimg"
+          curl -fsSL "https://android.googlesource.com/platform/system/tools/mkbootimg/+archive/refs/heads/main.tar.gz" \
+            | tar -xz -C "$WORKDIR/mkbootimg"
+
+          python3 "$WORKDIR/mkbootimg/mkbootimg.py" \
+            --header_version 4 \
+            --pagesize 4096 \
+            --kernel "$OUT/Image.lz4" \
+            --output "$OUT/boot.img"
+
+          ls -lh "$OUT/boot.img"
+          file "$OUT/boot.img"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cybert-phase1-${{ inputs.variant }}
+          path: |
+            ${{ env.OUT }}/boot.img
+            ${{ env.OUT }}/Image.lz4
+            ${{ env.OUT }}/arch/arm64/boot/Image
+            ${{ env.OUT }}/.config
+            ${{ env.OUT }}/System.map
+            ${{ env.OUT }}/Module.symvers
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summary
+        run: |
+          {
+            echo "## cybert phase1: ${{ inputs.variant }}"
+            echo ""
+            echo "- kernel: \`$KERNEL_TAG\`"
+            echo "- clang: \`$CLANG_VERSION\`"
+            echo "- artifact: \`boot.img\` (GKI smoke, **not for flashing**)"
+            echo ""
+            echo "### disk"
+            df -h /mnt/build || true
+          } >> "$GITHUB_STEP_SUMMARY"
