@@ -72,6 +72,16 @@ jobs:
           remove-codeql: true
           build-root: /mnt/build
 
+      - name: Fix build root ownership
+        run: |
+          # maximize-build-space creates build-root as root; the job user needs
+          # write access before any git clone / make step.
+          sudo mkdir -p "$WORKDIR"
+          sudo chown -R "$(id -u):$(id -g)" "$WORKDIR" || sudo chmod -R 0777 "$WORKDIR"
+          touch "$WORKDIR/.write-test"
+          rm -f "$WORKDIR/.write-test"
+          ls -ld "$WORKDIR"
+
       - name: Show disk
         run: |
           df -h /
