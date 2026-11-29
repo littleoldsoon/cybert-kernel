@@ -63,19 +63,23 @@ jobs:
       - name: Free disk space
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 2048
+          root-reserve-mb: 4096
           temp-reserve-mb: 1024
           swap-size-mb: 4096
+          # NOTE: the action input is build-mount-path, not build-root.
+          # It mounts the LVM build volume at this path.
+          build-mount-path: /mnt/build
+          build-mount-path-ownership: runner:runner
           remove-dotnet: true
           remove-android: true
           remove-haskell: true
           remove-codeql: true
-          build-root: /mnt/build
+          remove-docker-images: true
 
       - name: Fix build root ownership
         run: |
-          # maximize-build-space creates build-root as root; the job user needs
-          # write access before any git clone / make step.
+          # maximize-build-space mounts the build volume at build-mount-path;
+          # make sure the job user can write before git clone / make.
           sudo mkdir -p "$WORKDIR"
           sudo chown -R "$(id -u):$(id -g)" "$WORKDIR" || sudo chmod -R 0777 "$WORKDIR"
           touch "$WORKDIR/.write-test"
