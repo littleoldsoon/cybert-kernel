@@ -1,0 +1,197 @@
+# cybert / MT6897 — Phase 1: toolchain + GKI Image + boot.img packaging
+#
+# Scope:
+#   - Builds the public GKI tree (kernel-mtk @ MMI-W1VV36H.7-21-5, 6.1.115)
+#     with AOSP clang r487747c.
+#   - Optionally applies the Phase 1 low-risk config set.
+#   - Packs a kernel-only boot.img (header v4).
+#
+# IMPORTANT:
+#   This is NOT the full Motorola Kleaf device build. The real Moto build needs
+#   the complete kernel_platform workspace (build/bazel_mgk_rules, build/kernel,
+#   vendor/mediatek/kernel_modules, motorola/kernel/modules, prebuilts...).
+#   The artifact from this workflow is for pipeline/toolchain validation only.
+#   DO NOT FLASH IT to the phone.
+#
+# Phase 2 will replace the "build" job with the full Kleaf build:
+#   ./kernel_device_modules-6.1/build.sh
+#   with PROJECT=mgk_64_k61, MODE=user, DEFCONFIG_OVERLAYS=moto.
+
+name: cybert phase1 (GKI smoke)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Config variant"
+        type: choice
+        options:
+          - stock
+          - lowrisk
+        default: stock
+      jobs:
+        description: "Parallel make jobs"
+        type: string
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cybert-phase1-${{ github.ref }}-${{ inputs.variant }}
+  cancel-in-progress: true
+
+env:
+  KERNEL_TAG: MMI-W1VV36H.7-21-5
+  DEVICE_BRANCH: android-16-release-w1vv36h.7-21-5
+  CLANG_VERSION: r487747c
+  WORKDIR: /mnt/build
+  OUT: /mnt/build/out
+
+jobs:
+  build:
+    name: build-${{ inputs.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repo (configs/scripts)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          temp-reserve-mb: 1024
+          swap-size-mb: 4096
+          remove-dotnet: true
+          remove-android: true
+          remove-haskell: true
+          remove-codeql: true
+          build-root: /mnt/build
+
+      - name: Show disk
+        run: |
+          df -h /
+          df -h /mnt/build || true
+          nproc
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev \
+            lz4 xz-utils zstd cpio rsync \
+            python3 python3-pip dwarves \
+            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
+            device-tree-compiler
+
+      - name: Checkout GKI + device tree
+        run: |
+          mkdir -p "$WORKDIR"
+          cd "$WORKDIR"
+
+          git clone --depth 1 --single-branch --branch "$KERNEL_TAG" \
+            https://github.com/MotorolaMobilityLLC/kernel-mtk.git kernel-6.1
+
+          git clone --depth 1 --single-branch --branch "$DEVICE_BRANCH" \
+            https://github.com/MotorolaMobilityLLC/kernel-kernel_device_modules-6.1.git \
+            kernel_device_modules-6.1
+
+          du -sh kernel-6.1 kernel_device_modules-6.1
+
+      - name: Download AOSP clang r487747c
+        run: |
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-${CLANG_VERSION}.tar.gz"
+          mkdir -p "$WORKDIR/clang"
+          curl -fL --retry 3 "$CLANG_URL" | tar -xz -C "$WORKDIR/clang"
+
+          CLANG_BIN="$(dirname "$(find "$WORKDIR/clang" -type f -path '*/bin/clang' | head -1)")"
+          test -x "$CLANG_BIN/clang"
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version | head -3
+
+      - name: Configure stock GKI
+        run: |
+          cd "$WORKDIR"
+          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+
+      - name: Apply low-risk config (optional)
+        if: inputs.variant == 'lowrisk'
+        run: |
+          cd "$WORKDIR"
+          kernel-6.1/scripts/config --file "$OUT/.config" \
+            -e NET_SCH_CAKE \
+            -e NET_SCH_FQ \
+            -e DEFAULT_FQ \
+            -e NTFS3_FS \
+            -e CIFS \
+            -e IP_SET \
+            -e NETFILTER_XT_SET \
+            -e RCU_LAZY \
+            -d RCU_LAZY_DEFAULT_OFF
+
+          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+          # ARMv9 codegen tuning for A715
+          echo "KCFLAGS=-mcpu=cortex-a715" >> "$GITHUB_ENV"
+
+      - name: Build Image
+        run: |
+          cd "$WORKDIR"
+          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            -j"${{ inputs.jobs }}" Image
+
+          ls -lh "$OUT/arch/arm64/boot/Image"
+          file "$OUT/arch/arm64/boot/Image"
+
+      - name: Compress Image and pack boot.img
+        run: |
+          cd "$WORKDIR"
+
+          # stock boot.img uses lz4 legacy frame; -l selects legacy format
+          lz4 -l -12 "$OUT/arch/arm64/boot/Image" "$OUT/Image.lz4"
+
+          # Fetch AOSP mkbootimg (header v4, kernel-only boot image).
+          # The full archive is needed because mkbootimg.py imports gki/.
+          mkdir -p "$WORKDIR/mkbootimg"
+          curl -fsSL "https://android.googlesource.com/platform/system/tools/mkbootimg/+archive/refs/heads/main.tar.gz" \
+            | tar -xz -C "$WORKDIR/mkbootimg"
+
+          python3 "$WORKDIR/mkbootimg/mkbootimg.py" \
+            --header_version 4 \
+            --pagesize 4096 \
+            --kernel "$OUT/Image.lz4" \
+            --output "$OUT/boot.img"
+
+          ls -lh "$OUT/boot.img"
+          file "$OUT/boot.img"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cybert-phase1-${{ inputs.variant }}
+          path: |
+            ${{ env.OUT }}/boot.img
+            ${{ env.OUT }}/Image.lz4
+            ${{ env.OUT }}/arch/arm64/boot/Image
+            ${{ env.OUT }}/.config
+            ${{ env.OUT }}/System.map
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summary
+        run: |
+          {
+            echo "## cybert phase1: ${{ inputs.variant }}"
+            echo ""
+            echo "- kernel: \`$KERNEL_TAG\`"
+            echo "- clang: \`$CLANG_VERSION\`"
+            echo "- artifact: \`boot.img\` (GKI smoke, **not for flashing**)"
+            echo ""
+            echo "### disk"
+            df -h /mnt/build || true
+          } >> "$GITHUB_STEP_SUMMARY"
