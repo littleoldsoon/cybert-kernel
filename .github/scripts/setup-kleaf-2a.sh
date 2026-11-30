@@ -227,6 +227,13 @@ if [[ ! -e tools/bazel ]]; then
   ln -s ../build/kernel/kleaf/bazel.sh tools/bazel
 fi
 
+# Probe shim: //prebuilts/build-tools is not published with a py_toolchain
+# target. --nobuild does not execute Python actions, so skip registration.
+if grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
+  sed -i 's|^[[:space:]]*"//prebuilts/build-tools:py_toolchain",|        # removed by 2A probe|' \
+    build/kernel/kleaf/workspace.bzl
+fi
+
 cat > WORKSPACE.bazel <<'EOF'
 workspace(name = "kleaf")
 
