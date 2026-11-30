@@ -147,6 +147,10 @@ def register_clang_toolchains():
 EOF
 fi
 
+# Make clang-r487747c a Bazel package so hermetic_tools can reference
+# :bin/llvm-strings as a source file.
+touch prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/BUILD.bazel
+
 # Hermetic build-tools shims
 cat > prebuilts/build-tools/linux_musl-x86/bin/py3-cmd <<'EOF'
 #!/bin/sh
@@ -227,12 +231,48 @@ if [[ ! -e tools/bazel ]]; then
   ln -s ../build/kernel/kleaf/bazel.sh tools/bazel
 fi
 
-# Probe shim: //prebuilts/build-tools is not published with a py_toolchain
-# target. --nobuild does not execute Python actions, so skip registration.
-if grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
-  sed -i 's|^[[:space:]]*"//prebuilts/build-tools:py_toolchain",|        # removed by 2A probe|' \
-    build/kernel/kleaf/workspace.bzl
-fi
+# //prebuilts/build-tools is not published as a Bazel package. Provide a
+# minimal package with the targets Kleaf references: linux-x86 filegroup,
+# py_runtime/py_runtime_pair/py_toolchain.
+mkdir -p prebuilts/build-tools/linux-x86/bin
+cat > prebuilts/build-tools/linux-x86/bin/py3-cmd <<'PYEOF'
+#!/bin/sh
+exec python3 "$@"
+PYEOF
+chmod +x prebuilts/build-tools/linux-x86/bin/py3-cmd
+touch prebuilts/build-tools/linux-x86/bin/toybox
+
+cat > prebuilts/build-tools/BUILD.bazel <<'BUILDEOF'
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "linux-x86",
+    srcs = glob(["linux-x86/**"], allow_empty = True),
+)
+
+filegroup(
+    name = "linux_musl-x86",
+    srcs = glob(["linux_musl-x86/**"], allow_empty = True),
+)
+
+py_runtime(
+    name = "python3",
+    files = ["linux-x86/bin/py3-cmd"],
+    interpreter = "linux-x86/bin/py3-cmd",
+    python_version = "PY3",
+)
+
+py_runtime_pair(
+    name = "py_runtime_pair",
+    py3_runtime = ":python3",
+)
+
+toolchain(
+    name = "py_toolchain",
+    toolchain = ":py_runtime_pair",
+    toolchain_type = "@rules_python//python:toolchain_type",
+)
+BUILDEOF
 
 cat > WORKSPACE.bazel <<'EOF'
 workspace(name = "kleaf")
