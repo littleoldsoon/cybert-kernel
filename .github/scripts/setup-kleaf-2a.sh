@@ -182,7 +182,15 @@ cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
 package(default_visibility = ["//visibility:public"])
 filegroup(
     name = "linux-x86",
-    srcs = glob(["linux-x86/**"]),
+    srcs = glob(["linux-x86/**"], allow_empty = True),
+)
+filegroup(
+    name = "linux-x86-libs",
+    srcs = glob(["linux-x86/lib64/*.so"], allow_empty = True),
+)
+filegroup(
+    name = "linux_x86_imported_libs",
+    srcs = glob(["linux-x86/include/**"], allow_empty = True),
 )
 BUILD
 
