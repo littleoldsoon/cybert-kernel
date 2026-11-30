@@ -211,6 +211,12 @@ mkdir -p vendor/mediatek/kernel_modules
 # Public Motorola build/kernel does not ship this directory; provide a
 # placeholder so the package can load. Real sysroot is only needed at compile,
 # not at --nobuild analysis.
+# The repo has build-tools/sysroot as a dangling symlink to a prebuilt GCC
+# sysroot that is not published. Replace it with a real directory; otherwise
+# mkdir -p fails with "File exists" and the glob stays empty.
+if [[ -L build/kernel/build-tools/sysroot ]]; then
+  rm -f build/kernel/build-tools/sysroot
+fi
 mkdir -p build/kernel/build-tools/sysroot
 if [[ -z "$(ls -A build/kernel/build-tools/sysroot 2>/dev/null)" ]]; then
   echo "probe placeholder" > build/kernel/build-tools/sysroot/placeholder.txt
