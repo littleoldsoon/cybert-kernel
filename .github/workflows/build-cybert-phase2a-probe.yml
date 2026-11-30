@@ -1,0 +1,130 @@
+# cybert / MT6897 — Phase 2A probe (Kleaf workspace assembly + bazel --nobuild)
+#
+# Goal: run the 2A probe in a clean GitHub runner, not on the local WSL disk.
+# It assembles a minimal Kleaf workspace from public Motorola/AOSP repos and
+# attempts:
+#   bazel query //kernel_device_modules-6.1:all
+#   bazel build --nobuild //...:mgk_64_k61_kernel_aarch64.user
+#
+# This is a PROBE. It is expected to fail on missing proprietary glue
+# (clang register.bzl / parent/clang-* / platforms/libc). The logs are the
+# deliverable; use them to decide whether to continue 2A or switch to a full
+# kernel_platform workspace.
+#
+# IMPORTANT: do not flash anything produced by this workflow.
+
+name: cybert phase2a probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "Kleaf flavor"
+        type: choice
+        options:
+          - a14
+          - a16
+        default: a14
+      skip_clang:
+        description: "Skip clang download (query-only; not for --nobuild)"
+        type: boolean
+        default: false
+      run_nobuild:
+        description: "Run bazel build --nobuild after query"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cybert-phase2a-${{ github.ref }}-${{ inputs.flavor }}
+  cancel-in-progress: true
+
+env:
+  WORKDIR: /mnt/build
+  WS: /mnt/build/kleaf-ws
+
+jobs:
+  probe:
+    name: probe-${{ inputs.flavor }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 4096
+          temp-reserve-mb: 1024
+          swap-size-mb: 4096
+          build-mount-path: /mnt/build
+          build-mount-path-ownership: runner:runner
+          remove-dotnet: true
+          remove-android: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+
+      - name: Fix build root ownership
+        run: |
+          sudo mkdir -p "$WORKDIR"
+          sudo chown -R "$(id -u):$(id -g)" "$WORKDIR" || sudo chmod -R 0777 "$WORKDIR"
+          df -h /mnt/build
+          nproc
+          free -h
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git curl ca-certificates \
+            openjdk-17-jdk-headless \
+            bc bison flex libssl-dev libelf-dev \
+            lz4 xz-utils zstd cpio rsync \
+            python3 python3-pip dwarves \
+            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
+            device-tree-compiler
+          java -version
+          python3 --version
+
+      - name: Run 2A probe
+        id: probe
+        continue-on-error: true
+        env:
+          LOCAL: "0"
+          KLEAF_FLAVOR: ${{ inputs.flavor }}
+          PROBE_SKIP_CLANG: ${{ inputs.skip_clang && '1' || '0' }}
+          PROBE_BUILD_NOBUILD: ${{ inputs.run_nobuild && '1' || '0' }}
+        run: |
+          bash scripts/setup-kleaf-2a.sh "$WS" 2>&1 | tee /mnt/build/probe-all.log
+
+      - name: Upload probe logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cybert-phase2a-${{ inputs.flavor }}-logs
+          path: |
+            /mnt/build/probe-all.log
+            /mnt/build/kleaf-ws/probe-query.log
+            /mnt/build/kleaf-ws/probe-build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## cybert phase2a probe: ${{ inputs.flavor }}"
+            echo ""
+            echo "- query: \`${{ steps.probe.outcome }}\`"
+            echo "- logs: artifact \`cybert-phase2a-${{ inputs.flavor }}-logs\`"
+            echo ""
+            echo "This is a probe; do not flash any output."
+            df -h /mnt/build || true
+          } >> "$GITHUB_STEP_SUMMARY"
