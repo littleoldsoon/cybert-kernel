@@ -160,7 +160,7 @@ chmod +x prebuilts/build-tools/linux_musl-x86/bin/py3-cmd
 for t in bash cat cp mkdir rm ln mv find sed awk grep sort uniq head tail \
          cut tr wc stat date readlink realpath dirname basename touch chmod \
          install xargs tee true false sleep timeout expr diff cmp gzip \
-         bzip2 xz unzip zipinfo python3 make bc flex bison lz4 zstd cpio \
+         bzip2 xz unzip zipinfo python3 make bc flex bison lz4 zstd cpio tar \
          sha1sum sha256sum sha512sum md5sum nproc uname id hostname which \
          openssl pahole dtc depmod; do
   p="$(command -v "$t" || true)"
