@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# 2A probe: assemble a minimal Kleaf workspace for cybert / mgk_64_k61.
+#
+# Goal: build ONLY //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user
+# (kernel Image), with all vendor/device module lists emptied. This avoids
+# cloning dozens of vendor repos.
+#
+# This is a probe, not a production build. It is expected to expose missing
+# Android-16 Kleaf glue (notably build/bazel_mgk_rules and the clang
+# register.bzl) on the first run.
+#
+# Usage:
+#   ./scripts/setup-kleaf-2a.sh [workspace-dir]
+#   LOCAL=1 ./scripts/setup-kleaf-2a.sh   # symlink already-cloned repos
+#
+set -euo pipefail
+
+WS="${1:-$PWD/kleaf-ws}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC_ROOT="${SRC_ROOT:-/home/soontyan/cybert-kernel}"
+LOCAL="${LOCAL:-0}"
+KLEAF_FLAVOR="${KLEAF_FLAVOR:-a14}"
+
+KERNEL_TAG="MMI-W1VV36H.7-21-5"
+DEVICE_BRANCH="android-16-release-w1vv36h.7-21-5"
+BUILD_BRANCH="android-16-release-w2wv36.55-25-15"
+MGK_BRANCH="android-14-release-u3uc34.63-31-6"
+CLANG_VERSION="r487747c"
+BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
+
+log() { printf '\n==== %s ====\n' "$*"; }
+
+fetch_aosp() {
+  local repo="$1" branch="$2" dest="$3"
+  if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
+    log "reuse $dest"
+    return
+  fi
+  log "fetch $repo@$branch -> $dest"
+  mkdir -p "$dest"
+  curl -fsSL "https://android.googlesource.com/$repo/+archive/refs/heads/$branch.tar.gz" \
+    | tar -xz -C "$dest"
+}
+
+clone_or_link() {
+  local url="$1" ref="$2" dest="$3" local_src="${4:-}"
+  if [[ -e "$dest" ]]; then
+    log "reuse $dest"
+    return
+  fi
+  if [[ "$LOCAL" == "1" && -n "$local_src" && -d "$local_src" ]]; then
+    log "link $dest -> $local_src"
+    ln -s "$local_src" "$dest"
+    return
+  fi
+  log "clone $dest ($ref)"
+  git clone --depth 1 --single-branch --branch "$ref" "$url" "$dest"
+}
+
+mkdir -p "$WS"
+cd "$WS"
+
+# --- source trees -----------------------------------------------------------
+clone_or_link "https://github.com/MotorolaMobilityLLC/kernel-mtk.git" \
+  "$KERNEL_TAG" kernel-6.1 "$SRC_ROOT/kernel-mtk"
+clone_or_link "https://github.com/MotorolaMobilityLLC/kernel-kernel_device_modules-6.1.git" \
+  "$DEVICE_BRANCH" kernel_device_modules-6.1 "$SRC_ROOT/device-modules-6.1"
+
+# --- Kleaf build rules ------------------------------------------------------
+mkdir -p build
+if [[ "$KLEAF_FLAVOR" == "a14" ]]; then
+  clone_or_link "https://github.com/MotorolaMobilityLLC/kernel-build-kernel.git" \
+    "$MGK_BRANCH" build/kernel "$SRC_ROOT/kernel-build-kernel"
+else
+  clone_or_link "https://github.com/MotorolaMobilityLLC/kernel_platform-build-kernel.git" \
+    "$BUILD_BRANCH" build/kernel "$SRC_ROOT/kernel_platform-build-kernel"
+fi
+if [[ "$KLEAF_FLAVOR" == "a14" ]]; then
+  fetch_aosp "platform/build/bazel_common_rules" "android14-release" build/bazel_common_rules
+else
+  fetch_aosp "platform/build/bazel_common_rules" "android16-release" build/bazel_common_rules
+fi
+# Android 16 MGK rules are not public; use the Android 14 repo as a probe.
+clone_or_link "https://github.com/MotorolaMobilityLLC/kernel-build-bazel_mgk_rules.git" \
+  "$MGK_BRANCH" build/bazel_mgk_rules "$SRC_ROOT/kernel-build-bazel_mgk_rules"
+
+# Kleaf's bazel.sh resolves its own realpath; symlinked build/kernel would point
+# outside the workspace and look for prebuilts in the wrong place. Materialize
+# the small build repos locally.
+# Kleaf external repositories (AOSP)
+fetch_aosp "platform/external/bazel-skylib" "android14-release" external/bazel-skylib
+fetch_aosp "platform/external/python/absl-py" "master" external/python/absl-py
+fetch_aosp "platform/external/stardoc" "android14-release" external/stardoc
+
+if [[ "$LOCAL" == "1" ]]; then
+  for d in kernel bazel_common_rules bazel_mgk_rules; do
+    if [[ -L "build/$d" ]]; then
+      tmp="build/$d.real"
+      rm -f "$tmp"
+      cp -a "$(readlink -f "build/$d")" "$tmp"
+      rm "build/$d"
+      mv "$tmp" "build/$d"
+    fi
+  done
+fi
+
+# --- prebuilts --------------------------------------------------------------
+mkdir -p prebuilts/clang/host/linux-x86 prebuilts/build-tools/linux_musl-x86/bin \
+  prebuilts/build-tools/path/linux-x86 prebuilts/kernel-build-tools/linux-x86/bin \
+  prebuilts/kernel-build-tools/bazel/linux-x86_64 \
+  prebuilts/jdk/jdk11/linux-x86 prebuilts/ndk-r23
+
+# clang
+if [[ "${PROBE_SKIP_CLANG:-0}" == "1" ]]; then
+  mkdir -p prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin
+  log "PROBE_SKIP_CLANG=1: using empty clang dir (query only)"
+elif [[ ! -x prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin/clang ]]; then
+  log "download clang $CLANG_VERSION"
+  mkdir -p prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION
+  curl -fL --retry 3 \
+    "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-${CLANG_VERSION}.tar.gz" \
+    | tar -xz -C prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION
+fi
+if [[ ! -d prebuilts/clang/host/linux-x86/kleaf ]]; then
+  log "download clang kleaf wrappers"
+  mkdir -p prebuilts/clang/host/linux-x86/kleaf
+  curl -fL --retry 3 \
+    "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/kleaf.tar.gz" \
+    | tar -xz -C prebuilts/clang/host/linux-x86/kleaf
+fi
+# Public AOSP wrappers do not include Motorola's register.bzl. Stub it so the
+# workspace can at least be analyzed; toolchain resolution is expected to fail.
+if [[ ! -f prebuilts/clang/host/linux-x86/kleaf/register.bzl ]]; then
+  cat > prebuilts/clang/host/linux-x86/kleaf/register.bzl <<'EOF'
+def register_clang_toolchains():
+    # PROBE STUB: public AOSP does not ship this file.
+    pass
+EOF
+fi
+
+# Hermetic build-tools shims
+cat > prebuilts/build-tools/linux_musl-x86/bin/py3-cmd <<'EOF'
+#!/bin/sh
+exec python3 "$@"
+EOF
+chmod +x prebuilts/build-tools/linux_musl-x86/bin/py3-cmd
+for t in bash cat cp mkdir rm ln mv find sed awk grep sort uniq head tail \
+         cut tr wc stat date readlink realpath dirname basename touch chmod \
+         install xargs tee true false sleep timeout expr diff cmp gzip \
+         bzip2 xz unzip zipinfo python3 make bc flex bison lz4 zstd cpio \
+         sha1sum sha256sum sha512sum md5sum nproc uname id hostname which \
+         openssl pahole dtc depmod; do
+  p="$(command -v "$t" || true)"
+  if [[ "$p" == /* ]]; then
+    ln -sfn "$p" "prebuilts/build-tools/path/linux-x86/$t"
+  fi
+done
+
+# kernel-build-tools: use a few host tools; full repo is unnecessary for probe.
+ln -sfn /usr/bin/true  prebuilts/build-tools/path/linux-x86/true
+ln -sfn /usr/bin/false prebuilts/build-tools/path/linux-x86/false
+
+for t in dtc pahole lz4 zstd cpio; do
+  p="$(command -v "$t" || true)"
+  [[ -n "$p" ]] && ln -sf "$p" "prebuilts/kernel-build-tools/linux-x86/bin/$t"
+done
+
+cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
+package(default_visibility = ["//visibility:public"])
+filegroup(
+    name = "linux-x86",
+    srcs = glob(["linux-x86/**"]),
+)
+BUILD
+
+# Bazel binary
+if [[ ! -x prebuilts/kernel-build-tools/bazel/linux-x86_64/bazel ]]; then
+  log "download bazel $BAZEL_VERSION"
+  curl -fL --retry 3 -o prebuilts/kernel-build-tools/bazel/linux-x86_64/bazel \
+    "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"
+  chmod +x prebuilts/kernel-build-tools/bazel/linux-x86_64/bazel
+fi
+# A14 Kleaf expects prebuilts/bazel/...; A16 expects prebuilts/kernel-build-tools/...
+mkdir -p prebuilts/bazel/linux-x86_64
+ln -sfn ../../kernel-build-tools/bazel/linux-x86_64/bazel prebuilts/bazel/linux-x86_64/bazel
+
+# JDK for Bazel (A14 Kleaf passes --server_javabase to this path)
+if [[ ! -x prebuilts/jdk/jdk11/linux-x86/bin/java ]]; then
+  log "download Temurin JDK 11"
+  mkdir -p prebuilts/jdk/jdk11/linux-x86
+  curl -fL --retry 3 \
+    "https://api.adoptium.net/v3/binary/latest/11/ga/linux/x64/jdk/hotspot/normal/eclipse" \
+    -o /tmp/temurin11.tar.gz
+  tar -xzf /tmp/temurin11.tar.gz --strip-components=1 -C prebuilts/jdk/jdk11/linux-x86
+  rm -f /tmp/temurin11.tar.gz
+fi
+
+# --- workspace layout -------------------------------------------------------
+mkdir -p vendor/mediatek/kernel_modules
+if [[ ! -e tools/bazel ]]; then
+  mkdir -p tools
+  ln -s ../build/kernel/kleaf/bazel.sh tools/bazel
+fi
+
+cat > WORKSPACE.bazel <<'EOF'
+workspace(name = "kleaf")
+
+load("//build/kernel/kleaf:workspace.bzl", "define_kleaf_workspace")
+load("//build/bazel_mgk_rules:kleaf/key_value_repo.bzl", "key_value_repo")
+
+key_value_repo(name = "mgk_info")
+load("@mgk_info//:dict.bzl", "KERNEL_VERSION")
+define_kleaf_workspace(common_kernel_package = "@//" + KERNEL_VERSION)
+
+load("//build/kernel/kleaf:workspace_epilog.bzl", "define_kleaf_workspace_epilog")
+define_kleaf_workspace_epilog()
+
+new_local_repository(
+    name = "mgk_internal",
+    path = "vendor/mediatek",
+    build_file = "//build/bazel_mgk_rules:kleaf/BUILD.internal",
+)
+new_local_repository(
+    name = "mgk_ko",
+    path = "vendor/mediatek/kernel_modules",
+    build_file = "//build/bazel_mgk_rules:kleaf/BUILD.ko",
+)
+EOF
+
+# Minimal BUILD for kernel-only: do not load vendor module lists.
+cat > kernel_device_modules-6.1/BUILD.bazel <<'EOF'
+package(default_visibility = ["//visibility:public"])
+
+load("//build/bazel_mgk_rules:mgk.bzl", "define_mgk")
+
+filegroup(
+    name = "mgk_configs",
+    srcs = glob([
+        "arch/arm64/configs/*",
+        "kernel/configs/**",
+        "**/Kconfig",
+        "drivers/cpufreq/Kconfig.*",
+    ]) + [
+        "Kconfig.ext",
+        "Makefile.ext",
+        "certs/mtk_signing_key.pem",
+    ],
+)
+
+filegroup(
+    name = "mgk_dt-bindings",
+    srcs = glob([
+        "include/dt-bindings/**",
+        "include/dtc/**",
+    ]),
+)
+
+filegroup(
+    name = "mtk_public_headers",
+    srcs = glob([
+        "**/*.h",
+    ]),
+)
+
+define_mgk(
+    name = "mgk_64_k61",
+    defconfig = "mgk_64_k61_defconfig",
+    kleaf_modules = [],
+    kleaf_eng_modules = [],
+    kleaf_userdebug_modules = [],
+    kleaf_user_modules = [],
+    common_modules = [],
+    common_eng_modules = [],
+    common_userdebug_modules = [],
+    common_user_modules = [],
+    device_modules = [],
+    platform_device_modules = {},
+    device_eng_modules = [],
+    platform_device_eng_modules = {},
+    device_userdebug_modules = [],
+    platform_device_userdebug_modules = {},
+    device_user_modules = [],
+    platform_device_user_modules = {},
+    symbol_list = "//kernel-6.1:android/abi_gki_aarch64_mtk",
+)
+EOF
+
+export DEFCONFIG_OVERLAYS="${DEFCONFIG_OVERLAYS:-moto}"
+export KERNEL_VERSION="kernel-6.1"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+
+log "workspace ready: $WS"
+log "probe: bazel query //kernel_device_modules-6.1:all"
+set +e
+./tools/bazel query //kernel_device_modules-6.1:all > "$WS/probe-query.log" 2>&1
+qc=$?
+set -e
+tail -80 "$WS/probe-query.log" || true
+log "bazel query exit=$qc (log: probe-query.log)"
+
+if [[ "${PROBE_BUILD_NOBUILD:-0}" == "1" ]]; then
+  log "probe: bazel build --nobuild //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user"
+  set +e
+  ./tools/bazel build --nobuild     //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user     > "$WS/probe-build.log" 2>&1
+  bc=$?
+  set -e
+  tail -120 "$WS/probe-build.log" || true
+  log "bazel build --nobuild exit=$bc (log: probe-build.log)"
+  exit "$bc"
+fi
+
+exit "$qc"
