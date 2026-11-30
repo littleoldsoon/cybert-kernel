@@ -134,7 +134,7 @@ if [[ ! -d prebuilts/clang/host/linux-x86/kleaf ]]; then
   log "download clang kleaf wrappers"
   mkdir -p prebuilts/clang/host/linux-x86/kleaf
   curl -fL --retry 3 \
-    "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/kleaf.tar.gz" \
+    "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/kleaf.tar.gz" \
     | tar -xz -C prebuilts/clang/host/linux-x86/kleaf
 fi
 # Public AOSP wrappers do not include Motorola's register.bzl. Stub it so the
