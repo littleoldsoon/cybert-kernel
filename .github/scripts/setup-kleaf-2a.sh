@@ -206,6 +206,16 @@ fi
 
 # --- workspace layout -------------------------------------------------------
 mkdir -p vendor/mediatek/kernel_modules
+
+# build/kernel/BUILD.bazel globs build-tools/sysroot/** with allow_empty=False.
+# Public Motorola build/kernel does not ship this directory; provide a
+# placeholder so the package can load. Real sysroot is only needed at compile,
+# not at --nobuild analysis.
+mkdir -p build/kernel/build-tools/sysroot
+if [[ -z "$(ls -A build/kernel/build-tools/sysroot 2>/dev/null)" ]]; then
+  echo "probe placeholder" > build/kernel/build-tools/sysroot/placeholder.txt
+fi
+
 if [[ ! -e tools/bazel ]]; then
   mkdir -p tools
   ln -s ../build/kernel/kleaf/bazel.sh tools/bazel
