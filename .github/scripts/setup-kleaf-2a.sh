@@ -139,11 +139,68 @@ if [[ ! -d prebuilts/clang/host/linux-x86/kleaf ]]; then
 fi
 # Public AOSP wrappers do not include Motorola's register.bzl. Stub it so the
 # workspace can at least be analyzed; toolchain resolution is expected to fail.
-if [[ ! -f prebuilts/clang/host/linux-x86/kleaf/register.bzl ]]; then
-  cat > prebuilts/clang/host/linux-x86/kleaf/register.bzl <<'EOF'
+# Public AOSP does not ship Motorola's register.bzl. Register a single clang
+# toolchain for r487747c using the AOSP clang_toolchain macro.
+cat > prebuilts/clang/host/linux-x86/kleaf/register.bzl <<'EOF'
 def register_clang_toolchains():
-    # PROBE STUB: public AOSP does not ship this file.
-    pass
+    native.register_toolchains("//prebuilts/clang/host/linux-x86/kleaf:r487747c")
+EOF
+
+# clang-r487747c package: actual binaries + includes.
+cat > prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/BUILD.bazel <<'EOF'
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "binaries",
+    srcs = glob(["bin/**", "lib/**"], allow_empty = True),
+)
+
+filegroup(
+    name = "includes",
+    srcs = glob(["lib/clang/**/include/**"], allow_empty = True),
+)
+EOF
+
+# clang_toolchain macro looks for //.../kleaf/parent/clang-<version>.
+mkdir -p prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION
+rm -rf prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/bin \
+       prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/lib
+cp -al prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin \
+       prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/bin 2>/dev/null || \
+cp -a  prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin \
+       prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/bin
+cp -al prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/lib \
+       prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/lib 2>/dev/null || \
+cp -a  prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/lib \
+       prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/lib
+
+cat > prebuilts/clang/host/linux-x86/kleaf/parent/clang-$CLANG_VERSION/BUILD.bazel <<'EOF'
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "binaries",
+    srcs = glob(["bin/**", "lib/**"], allow_empty = True),
+)
+
+filegroup(
+    name = "includes",
+    srcs = glob(["lib/clang/**/include/**"], allow_empty = True),
+)
+EOF
+
+# Define the toolchain target in the existing kleaf package.
+if ! grep -q "clang_toolchain(" prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel; then
+  cat >> prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel <<'EOF'
+
+load(":clang_toolchain.bzl", "clang_toolchain")
+
+clang_toolchain(
+    name = "r487747c",
+    clang_version = "r487747c",
+    target_cpu = "aarch64",
+    target_os = "android",
+    ndk_triple = "aarch64-linux-android31",
+)
 EOF
 fi
 
