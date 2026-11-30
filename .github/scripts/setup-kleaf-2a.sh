@@ -194,6 +194,11 @@ filegroup(
 )
 BUILD
 
+# prebuilt_ndk repo: ndk.BUILD globs sysroot with allow_empty=False.
+# Public ndk-r23 is not published; provide a placeholder so package load passes.
+mkdir -p prebuilts/ndk-r23/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+touch prebuilts/ndk-r23/toolchains/llvm/prebuilt/linux-x86_64/sysroot/placeholder.txt
+
 # Bazel binary
 if [[ ! -x prebuilts/kernel-build-tools/bazel/linux-x86_64/bazel ]]; then
   log "download bazel $BAZEL_VERSION"
