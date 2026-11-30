@@ -37,9 +37,18 @@ fetch_aosp() {
     return
   fi
   log "fetch $repo@$branch -> $dest"
-  mkdir -p "$dest"
-  curl -fsSL "https://android.googlesource.com/$repo/+archive/refs/heads/$branch.tar.gz" \
-    | tar -xz -C "$dest"
+  local tmp="${dest}.tmp"
+  rm -rf "$tmp"
+  mkdir -p "$tmp"
+  if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+      "https://android.googlesource.com/$repo/+archive/refs/heads/$branch.tar.gz" \
+      | tar -xz -C "$tmp"; then
+    rm -rf "$dest"
+    mv "$tmp" "$dest"
+  else
+    rm -rf "$tmp"
+    return 1
+  fi
 }
 
 clone_or_link() {
@@ -89,7 +98,7 @@ clone_or_link "https://github.com/MotorolaMobilityLLC/kernel-build-bazel_mgk_rul
 # the small build repos locally.
 # Kleaf external repositories (AOSP)
 fetch_aosp "platform/external/bazel-skylib" "android14-release" external/bazel-skylib
-fetch_aosp "platform/external/python/absl-py" "master" external/python/absl-py
+fetch_aosp "platform/external/python/absl-py" "android14-release" external/python/absl-py
 fetch_aosp "platform/external/stardoc" "android14-release" external/stardoc
 
 if [[ "$LOCAL" == "1" ]]; then
