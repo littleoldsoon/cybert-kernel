@@ -102,7 +102,7 @@ jobs:
           PROBE_SKIP_CLANG: ${{ inputs.skip_clang && '1' || '0' }}
           PROBE_BUILD_NOBUILD: ${{ inputs.run_nobuild && '1' || '0' }}
         run: |
-          bash scripts/setup-kleaf-2a.sh "$WS" 2>&1 | tee /mnt/build/probe-all.log
+          bash "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" "$WS" 2>&1 | tee /mnt/build/probe-all.log
 
       - name: Upload probe logs
         if: always()
