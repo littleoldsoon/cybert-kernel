@@ -274,6 +274,13 @@ toolchain(
 )
 BUILDEOF
 
+test -f prebuilts/build-tools/BUILD.bazel || {
+  echo "ERROR: failed to create prebuilts/build-tools/BUILD.bazel" >&2
+  exit 1
+}
+ls -ld prebuilts/build-tools
+head -3 prebuilts/build-tools/BUILD.bazel
+
 cat > WORKSPACE.bazel <<'EOF'
 workspace(name = "kleaf")
 
