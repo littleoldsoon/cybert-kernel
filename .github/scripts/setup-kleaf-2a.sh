@@ -255,24 +255,18 @@ filegroup(
     srcs = glob(["linux_musl-x86/**"], allow_empty = True),
 )
 
-py_runtime(
-    name = "python3",
-    files = ["linux-x86/bin/py3-cmd"],
-    interpreter = "linux-x86/bin/py3-cmd",
-    python_version = "PY3",
-)
-
-py_runtime_pair(
-    name = "py_runtime_pair",
-    py3_runtime = ":python3",
-)
-
-toolchain(
-    name = "py_toolchain",
-    toolchain = ":py_runtime_pair",
-    toolchain_type = "@rules_python//python:toolchain_type",
-)
+# NOTE: py_runtime_pair lives in @rules_python, which public A16
+# bazel_common_rules does not publish. --nobuild does not execute Python
+# actions, so omit the Python toolchain entirely and skip its registration
+# below.
 BUILDEOF
+
+# Skip py_toolchain registration: package does not define it, and --nobuild
+# does not need a Python toolchain.
+if grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
+  sed -i 's|^[[:space:]]*"//prebuilts/build-tools:py_toolchain",|        # removed by 2A probe|' \
+    build/kernel/kleaf/workspace.bzl
+fi
 
 test -f prebuilts/build-tools/BUILD.bazel || {
   echo "ERROR: failed to create prebuilts/build-tools/BUILD.bazel" >&2
