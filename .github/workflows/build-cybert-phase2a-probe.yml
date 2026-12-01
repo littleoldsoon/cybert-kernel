@@ -94,15 +94,46 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            git curl ca-certificates \
-            openjdk-17-jdk-headless \
-            bc bison flex libssl-dev libelf-dev \
-            lz4 xz-utils zstd cpio rsync \
-            python3 python3-pip dwarves \
-            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
-            device-tree-compiler
+          # Ubuntu mirrors on the runner are occasionally unreachable for the
+          # security pocket; a single flaky .deb must not kill a 40-min run.
+          sudo apt-get update -o Acquire::Retries=5 -o Acquire::ForceIPv4=true \
+            || sudo apt-get update -o Acquire::Retries=5 -o Acquire::ForceIPv4=true
+
+          BASE="git curl ca-certificates openjdk-17-jdk-headless bc bison flex
+                libssl-dev libelf-dev lz4 xz-utils zstd cpio rsync python3
+                python3-pip binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+                device-tree-compiler"
+          base_ok=0
+          for i in 1 2 3; do
+            # shellcheck disable=SC2086
+            if sudo apt-get install -y --no-install-recommends \
+                 -o Acquire::Retries=5 -o Acquire::ForceIPv4=true $BASE; then
+              base_ok=1; break
+            fi
+            echo "apt base attempt $i failed; retrying in 15s"
+            sleep 15
+          done
+          if [ "$base_ok" != 1 ]; then
+            echo "::error::base apt install failed after 3 attempts"
+            exit 1
+          fi
+
+          # dwarves/pahole only feeds BTF (CONFIG_DEBUG_INFO_BTF). Optional here:
+          # warn instead of failing the whole probe if the mirror is down.
+          pahole_ok=0
+          for i in 1 2 3; do
+            if sudo apt-get install -y --no-install-recommends \
+                 -o Acquire::Retries=5 -o Acquire::ForceIPv4=true dwarves; then
+              pahole_ok=1; break
+            fi
+            echo "apt dwarves attempt $i failed; retrying in 15s"
+            sleep 15
+          done
+          if [ "$pahole_ok" != 1 ] || ! command -v pahole >/dev/null; then
+            echo "::warning::pahole/dwarves unavailable; BTF generation will fail later (L2)"
+          else
+            pahole --version || true
+          fi
           java -version
           python3 --version
 
