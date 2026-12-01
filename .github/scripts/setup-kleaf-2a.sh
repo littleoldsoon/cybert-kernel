@@ -450,13 +450,17 @@ ls -l WORKSPACE WORKSPACE.bazel
 # branch, so an empty package here keeps graph discovery working; the mainline
 # branch is never analyzed (kernel_version=6.1), so it needs no real content.
 mkdir -p kernel-mainline
-if [[ ! -f kernel-mainline/BUILD.bazel ]]; then
-  cat > kernel-mainline/BUILD.bazel <<'EOFB'
-# Placeholder so `bazel query deps()` can load the mainline select branch.
-# Never analyzed: build uses --//build/bazel_mgk_rules:kernel_version=6.1.
+# `deps()` loads every select() branch, so the package must *declare* the labels
+# the mainline branch references. Empty filegroups are enough: with
+# kernel_version=6.1 that branch is never analyzed.
+cat > kernel-mainline/BUILD.bazel <<'EOFB'
 package(default_visibility = ["//visibility:public"])
+
+# Referenced by mgk.bzl select() mainline branches; empty on purpose.
+filegroup(name = "kernel_aarch64_sources")
+filegroup(name = "kernel_mainline_sources")
+filegroup(name = "mgk_configs")
 EOFB
-fi
 
 # Minimal BUILD for kernel-only: do not load vendor module lists.
 cat > kernel_device_modules-6.1/BUILD.bazel <<'EOF'
@@ -586,7 +590,7 @@ case "$PROBE_LEVEL" in
     fi
 
     rc=0
-    run_bazel l1 probe-l1-config.log "${l1_targets[@]}" || rc=$?
+    run_bazel l1 probe-l1-config.log --verbose_failures "${l1_targets[@]}" || rc=$?
 
     # A green L1 that produced no config would be a decorative gate, not a
     # holder of the real toolchain. See 推进计划.md §5.1.
@@ -600,6 +604,28 @@ case "$PROBE_LEVEL" in
       fi
       log "l1 artifacts:"
       printf '%s\n' "$found"
+    else
+      # The env action compares $ARCH (from build.config) with the target
+      # platform's cpu constraint. Print both sides instead of guessing.
+      {
+        echo "== platform target (cpu constraint lives here) =="
+        ./tools/bazel query --output=build "${BASE_TARGET}_platform_target" 2>&1 | head -30
+        echo
+        echo "== platform exec =="
+        ./tools/bazel query --output=build "${BASE_TARGET}_platform_exec" 2>&1 | head -30
+        echo
+        echo "== kernel_toolchains (target_arch comes from its platform) =="
+        ./tools/bazel query --output=build //build/kernel/kleaf/impl:kernel_toolchains 2>&1 | head -40
+        echo
+        echo "== ARCH in device-tree build configs =="
+        grep -rn '^ARCH=' kernel_device_modules-6.1/build.config.* kernel-6.1/build.config.* 2>/dev/null | head -20
+        echo
+        echo "== generated build.config =="
+        ./tools/bazel build "${BAZEL_FLAGS[@]}" "$BUILDCFG_TARGET" >/dev/null 2>&1 || true
+        gen_cfg="$(find -L "$WS/bazel-bin/kernel_device_modules-6.1" -name build.config -print -quit 2>/dev/null || true)"
+        if [[ -n "$gen_cfg" ]]; then echo "path: $gen_cfg"; cat "$gen_cfg"; else echo "no generated build.config found"; fi
+      } > "$WS/probe-l1-diag.log" 2>&1 || true
+      tail -60 "$WS/probe-l1-diag.log" || true
     fi
     exit "$rc"
     ;;
