@@ -438,8 +438,10 @@ constraint_setting(name = "cpu")
 [
     constraint_value(name = n, constraint_setting = ":cpu")
     for n in [
-        "x86_32", "x86_64", "ppc", "ppc32", "ppc64le", "arm", "armv7",
-        "arm64", "mips64", "riscv32", "riscv64", "s390x", "wasm32", "wasm64",
+        # Exact mirror of Bazel's vendored cpu list (plus our arm64 shape).
+        "arm", "arm64", "armv7", "i386",
+        "mips64", "ppc", "ppc32", "ppc64le", "riscv32", "riscv64", "s390x",
+        "wasm32", "wasm64", "x86_32", "x86_64",
     ]
 ]
 
@@ -592,6 +594,31 @@ export KERNEL_VERSION="kernel-6.1"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
 log "workspace ready: $WS"
+
+# --- platforms guard -------------------------------------------------------
+# A missing @platforms value does not fail loudly where it is defined; it
+# surfaces 20 minutes later as "invalid registered toolchain" during toolchain
+# resolution. Check the exact list now, for the price of one query.
+REQUIRED_CPU="aarch64 arm arm64 armv7 i386 mips64 ppc ppc32 ppc64le riscv32 riscv64 s390x wasm32 wasm64 x86_32 x86_64"
+REQUIRED_OS="android chromiumos freebsd fuchsia ios linux macos osx tvos windows"
+set +e
+{ ./tools/bazel query '@platforms//cpu:*'; ./tools/bazel query '@platforms//os:*'; } \
+  > "$WS/probe-platforms.log" 2>&1
+set -e
+missing=""
+for c in $REQUIRED_CPU; do
+  grep -qx "@platforms//cpu:$c" "$WS/probe-platforms.log" || missing="$missing cpu:$c"
+done
+for o in $REQUIRED_OS; do
+  grep -qx "@platforms//os:$o" "$WS/probe-platforms.log" || missing="$missing os:$o"
+done
+if [[ -n "$missing" ]]; then
+  log "PLATFORMS GUARD FAILED: missing labels:$missing"
+  tail -40 "$WS/probe-platforms.log" || true
+  exit 4
+fi
+log "platforms guard: all required cpu/os constraints present"
+
 log "probe: bazel query //kernel_device_modules-6.1:all"
 set +e
 ./tools/bazel query //kernel_device_modules-6.1:all > "$WS/probe-query.log" 2>&1
