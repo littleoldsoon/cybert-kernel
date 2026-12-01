@@ -193,15 +193,15 @@ filegroup(
 )
 EOF
 
-# A14 kleaf/BUILD.bazel already declares android_arm64_clang_toolchain.
-# Register version-named aliases so register.bzl can target r487747c.
-if ! grep -q 'alias(name = "r487747c"' prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel; then
+# build/kernel/kleaf/impl/kernel_toolchains.bzl expects the version-named
+# targets to be constraint_value (ConstraintValueInfo), not toolchain aliases.
+if ! grep -q 'constraint_setting(name = "clang_version")' prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel; then
   cat >> prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel <<'EOF'
 
-# Probe aliases: Motorola's prebuilts expose version-named toolchain targets.
-alias(name = "r450784e", actual = ":android_arm64_clang_toolchain", visibility = ["//visibility:public"])
-alias(name = "r475365b", actual = ":android_arm64_clang_toolchain", visibility = ["//visibility:public"])
-alias(name = "r487747c", actual = ":android_arm64_clang_toolchain", visibility = ["//visibility:public"])
+constraint_setting(name = "clang_version", visibility = ["//visibility:public"])
+constraint_value(name = "r450784e", constraint_setting = ":clang_version", visibility = ["//visibility:public"])
+constraint_value(name = "r475365b", constraint_setting = ":clang_version", visibility = ["//visibility:public"])
+constraint_value(name = "r487747c", constraint_setting = ":clang_version", visibility = ["//visibility:public"])
 EOF
 fi
 
