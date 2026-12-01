@@ -142,20 +142,33 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" "$WS" 2>&1 | tee /mnt/build/probe-all.log
 
-      - name: Upload probe logs
+      - name: Collect outputs into .github/output
+        if: always()
+        run: |
+          OUT="$GITHUB_WORKSPACE/.github/output"
+          mkdir -p "$OUT"
+          for f in /mnt/build/probe-all.log \
+                   /mnt/build/kleaf-ws/probe-query.log \
+                   /mnt/build/kleaf-ws/probe-nobuild.log \
+                   /mnt/build/kleaf-ws/probe-l1-query.log \
+                   /mnt/build/kleaf-ws/probe-l1-config.log \
+                   /mnt/build/kleaf-ws/probe-build.log \
+                   /mnt/build/kleaf-ws/probe-dist.log \
+                   "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION"; do
+            if [ -f "$f" ]; then
+              cp -f "$f" "$OUT/$(basename "$f")"
+            fi
+          done
+          find /mnt/build/kleaf-ws/bazel-bin -name '.config' -o -name 'build.config' 2>/dev/null \
+            | head -5 | while read -r f; do cp -f "$f" "$OUT/$(basename "$f")" 2>/dev/null || true; done
+          ls -la "$OUT"
+
+      - name: Upload probe outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}-logs
-          path: |
-            /mnt/build/probe-all.log
-            /mnt/build/kleaf-ws/probe-query.log
-            /mnt/build/kleaf-ws/probe-nobuild.log
-            /mnt/build/kleaf-ws/probe-l1-query.log
-            /mnt/build/kleaf-ws/probe-l1-config.log
-            /mnt/build/kleaf-ws/probe-build.log
-            /mnt/build/kleaf-ws/probe-dist.log
-            ${{ github.workspace }}/.github/scripts/PROBE_REVISION
+          name: cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}
+          path: .github/output/
           if-no-files-found: warn
           retention-days: 14
 
