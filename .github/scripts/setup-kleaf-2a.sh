@@ -438,9 +438,10 @@ tail -80 "$WS/probe-query.log" || true
 log "bazel query exit=$qc (log: probe-query.log)"
 
 if [[ "${PROBE_BUILD_NOBUILD:-0}" == "1" ]]; then
-  log "probe: bazel build --nobuild --config=android_arm64 //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user"
+  log "probe: bazel build --nobuild --config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64 //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user"
   set +e
   ./tools/bazel build --nobuild --config=android_arm64 \
+    --platforms=//build/kernel/kleaf/impl:android_arm64 \
     //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user     > "$WS/probe-build.log" 2>&1
   bc=$?
   set -e
