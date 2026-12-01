@@ -236,6 +236,10 @@ for t in dtc pahole lz4 zstd cpio; do
   [[ -n "$p" ]] && ln -sf "$p" "prebuilts/kernel-build-tools/linux-x86/bin/$t"
 done
 
+# kernel_env does ctx.files._linux_x86_libs[0].dirname; it must be non-empty.
+mkdir -p prebuilts/kernel-build-tools/linux-x86/lib64
+touch prebuilts/kernel-build-tools/linux-x86/lib64/libplaceholder.so
+
 cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
 package(default_visibility = ["//visibility:public"])
 filegroup(
