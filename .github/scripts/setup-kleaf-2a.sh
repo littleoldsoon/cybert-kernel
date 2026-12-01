@@ -30,6 +30,8 @@ BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 
 log() { printf '\n==== %s ====\n' "$*"; }
 
+log "PROBE_MARKER 2026-12-01T16:20 script=visibility-fix run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
 fetch_aosp() {
   local repo="$1" branch="$2" dest="$3"
   if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
@@ -197,9 +199,9 @@ if ! grep -q 'alias(name = "r487747c"' prebuilts/clang/host/linux-x86/kleaf/BUIL
   cat >> prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel <<'EOF'
 
 # Probe aliases: Motorola's prebuilts expose version-named toolchain targets.
-alias(name = "r450784e", actual = ":android_arm64_clang_toolchain")
-alias(name = "r475365b", actual = ":android_arm64_clang_toolchain")
-alias(name = "r487747c", actual = ":android_arm64_clang_toolchain")
+alias(name = "r450784e", actual = ":android_arm64_clang_toolchain", visibility = ["//visibility:public"])
+alias(name = "r475365b", actual = ":android_arm64_clang_toolchain", visibility = ["//visibility:public"])
+alias(name = "r487747c", actual = ":android_arm64_clang_toolchain", visibility = ["//visibility:public"])
 EOF
 fi
 
