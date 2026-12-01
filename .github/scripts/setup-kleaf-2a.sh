@@ -30,7 +30,7 @@ BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 
 log() { printf '\n==== %s ====\n' "$*"; }
 
-log "PROBE_MARKER 2026-12-01T16:20 script=visibility-fix run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+log "PROBE_MARKER 2026-12-01T21:45 script=probe-levels run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 fetch_aosp() {
   local repo="$1" branch="$2" dest="$3"
@@ -447,17 +447,90 @@ set -e
 tail -80 "$WS/probe-query.log" || true
 log "bazel query exit=$qc (log: probe-query.log)"
 
-if [[ "${PROBE_BUILD_NOBUILD:-0}" == "1" ]]; then
-  log "probe: bazel build --nobuild --config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64 //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user"
-  set +e
-  ./tools/bazel build --nobuild --config=android_arm64 \
-    --platforms=//build/kernel/kleaf/impl:android_arm64 \
-    //kernel_device_modules-6.1:mgk_64_k61_kernel_aarch64.user     > "$WS/probe-build.log" 2>&1
-  bc=$?
-  set -e
-  tail -120 "$WS/probe-build.log" || true
-  log "bazel build --nobuild exit=$bc (log: probe-build.log)"
-  exit "$bc"
-fi
+# ---- build levels (L0..L4) -------------------------------------------------
+# L0: analysis only (--nobuild)                              ~5-10 min
+# L1: real compile of the cheapest TRUE prerequisite of Image.lz4 in the same
+#     action graph (build.config rule + `make defconfig` stage)  ~3-8 min
+#     -> exercises kernel_env + hermetic tools + sysroot + imported libs,
+#        i.e. exactly where the 2A placeholders live.
+# L2: full Image.lz4                                         ~30-60 min
+# L4: dist target; NOT reachable from public repos (needs vendor module sources)
+PKG="//kernel_device_modules-6.1"
+BASE_TARGET="${PKG}:mgk_64_k61_kernel_aarch64.user"
+CONFIG_TARGET="${BASE_TARGET}_config"
+BUILDCFG_TARGET="${PKG}:mgk_64_k61_build_config.user"
+IMAGE_TARGET="${BASE_TARGET}/Image.lz4"
+DIST_TARGET="${PKG}:mgk_64_k61_dist.user"
 
-exit "$qc"
+PROBE_LEVEL="${PROBE_LEVEL:-l0}"
+BAZEL_FLAGS=(--config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64)
+
+run_bazel() {  # run_bazel <level> <logfile> [bazel build args...]
+  local level="$1" logfile="$2"; shift 2
+  log "level=${level}: bazel build ${BAZEL_FLAGS[*]} $*"
+  set +e
+  ./tools/bazel build "${BAZEL_FLAGS[@]}" "$@" > "$WS/$logfile" 2>&1
+  local rc=$?
+  set -e
+  tail -160 "$WS/$logfile" || true
+  log "level=${level} exit=$rc (log: $logfile)"
+  return "$rc"
+}
+
+case "$PROBE_LEVEL" in
+  l0|L0)
+    run_bazel l0 probe-nobuild.log --nobuild "$BASE_TARGET" || exit $?
+    exit 0
+    ;;
+  l1|L1)
+    log "level=l1: discovering config-stage targets in deps($BASE_TARGET)"
+    ./tools/bazel query "kind('mgk_build_config|kernel_config', deps($BASE_TARGET))" \
+      > "$WS/probe-l1-query.log" 2>&1 || true
+    tail -40 "$WS/probe-l1-query.log" || true
+
+    # Only build labels that actually exist; a missing one must be reported,
+    # not turned into a confusing "target not declared" for the whole run.
+    l1_targets=()
+    for t in "$CONFIG_TARGET" "$BUILDCFG_TARGET"; do
+      if ./tools/bazel query "$t" > /dev/null 2>&1; then
+        l1_targets+=("$t")
+      else
+        log "l1: target not declared, skipping: $t"
+      fi
+    done
+    if [[ ${#l1_targets[@]} == 0 ]]; then
+      log "l1 FAILED: no config-stage target found; cannot gate placeholder prebuilts"
+      exit 3
+    fi
+
+    rc=0
+    run_bazel l1 probe-l1-config.log "${l1_targets[@]}" || rc=$?
+
+    # A green L1 that produced no config would be a decorative gate, not a
+    # holder of the real toolchain. See 推进计划.md §5.1.
+    if [[ "$rc" == "0" ]]; then
+      found="$(find -L "$WS/bazel-bin/kernel_device_modules-6.1" -maxdepth 4 \
+                 \( -name '.config' -o -name 'config' -o -name 'build.config' \) \
+                 -printf '%s %p\n' 2>/dev/null | head -20 || true)"
+      if [[ -z "$found" ]]; then
+        log "l1 FAILED: bazel exit 0 but no config artifact under bazel-bin"
+        exit 3
+      fi
+      log "l1 artifacts:"
+      printf '%s\n' "$found"
+    fi
+    exit "$rc"
+    ;;
+  l2|L2)
+    run_bazel l2 probe-build.log "$IMAGE_TARGET"
+    exit $?
+    ;;
+  l4|L4)
+    run_bazel l4 probe-dist.log "$DIST_TARGET"
+    exit $?
+    ;;
+  *)
+    log "unknown PROBE_LEVEL='$PROBE_LEVEL' (expected l0|l1|l2|l4)"
+    exit 2
+    ;;
+esac
