@@ -244,9 +244,10 @@ filegroup(
     name = "linux-x86-libs",
     srcs = glob(["linux-x86/lib64/*.so"], allow_empty = True),
 )
-filegroup(
+cc_library(
     name = "linux_x86_imported_libs",
-    srcs = glob(["linux-x86/include/**"], allow_empty = True),
+    srcs = [],
+    hdrs = [],
 )
 BUILD
 
