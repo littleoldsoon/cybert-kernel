@@ -30,7 +30,10 @@ BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 
 log() { printf '\n==== %s ====\n' "$*"; }
 
-log "PROBE_MARKER 2026-12-01T22:00 script=l1-unblock-workspace run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# Marker has ONE source of truth: .github/scripts/PROBE_REVISION.
+PROBE_REV="$(cat "$(dirname "${BASH_SOURCE[0]}")/PROBE_REVISION" 2>/dev/null | tr -d '[:space:]')"
+PROBE_REV="${PROBE_REV:-unknown}"
+log "PROBE_MARKER ${PROBE_REV} run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 fetch_aosp() {
   local repo="$1" branch="$2" dest="$3"
