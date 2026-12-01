@@ -171,6 +171,9 @@ jobs:
           PROBE_SKIP_CLANG: ${{ inputs.skip_clang && '1' || '0' }}
           PROBE_LEVEL: ${{ inputs.level }}
         run: |
+          # pipefail: without it, `| tee` makes the step exit 0 even when the
+          # probe fails, which is how a failed L1 reported outcome=success.
+          set -o pipefail
           bash "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" "$WS" 2>&1 | tee /mnt/build/probe-all.log
 
       - name: Collect outputs into .github/output
@@ -215,7 +218,7 @@ jobs:
             echo "## cybert phase2a probe: ${{ inputs.flavor }}"
             echo ""
             echo "- level: \`${{ inputs.level }}\`"
-            echo "- outcome: \`${{ steps.probe.outcome }}\`"
+            echo "- probe exit (outcome): `${{ steps.probe.outcome }}`"
             echo "- logs: artifact \`cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}\`"
             echo "- revision: \`$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" 2>/dev/null || echo missing)\`"
             echo ""
