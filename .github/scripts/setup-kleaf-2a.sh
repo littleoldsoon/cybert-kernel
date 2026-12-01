@@ -414,8 +414,90 @@ test -f prebuilts/build-tools/BUILD.bazel || {
 ls -ld prebuilts/build-tools
 head -3 prebuilts/build-tools/BUILD.bazel
 
+# --- AOSP-shaped @platforms ------------------------------------------------
+# Bazel's vendored @platforms defines cpu:arm64 as an *alias of aarch64*, so
+# kernel_toolchains' _get_target_arch() returns "aarch64" while the kernel
+# build.config sets ARCH=arm64 -> "must specify arch = arm64" (the echo prints
+# the actual $ARCH, the comparison uses the expected one). AOSP ships its own
+# prebuilts/bazel/platforms where arm64 is a concrete constraint_value; mirror
+# that surface locally instead of relying on the vendored copy.
+mkdir -p prebuilts/platforms/cpu prebuilts/platforms/os
+: > prebuilts/platforms/WORKSPACE
+cat > prebuilts/platforms/BUILD.bazel <<'PLAT'
+package(default_visibility = ["//visibility:public"])
+PLAT
+cat > prebuilts/platforms/cpu/BUILD.bazel <<'PLAT'
+package(default_visibility = ["//visibility:public"])
+
+constraint_setting(name = "cpu")
+
+constraint_value(
+    name = "arm64",
+    constraint_setting = ":cpu",
+)
+
+constraint_value(
+    name = "arm",
+    constraint_setting = ":cpu",
+)
+
+constraint_value(
+    name = "i386",
+    constraint_setting = ":cpu",
+)
+
+constraint_value(
+    name = "x86_64",
+    constraint_setting = ":cpu",
+)
+
+constraint_value(
+    name = "riscv64",
+    constraint_setting = ":cpu",
+)
+
+# Alias only, like AOSP: the canonical value is arm64, so .label.name is arm64.
+alias(
+    name = "aarch64",
+    actual = ":arm64",
+)
+PLAT
+cat > prebuilts/platforms/os/BUILD.bazel <<'PLAT'
+package(default_visibility = ["//visibility:public"])
+
+constraint_setting(name = "os")
+
+constraint_value(
+    name = "android",
+    constraint_setting = ":os",
+)
+
+constraint_value(
+    name = "linux",
+    constraint_setting = ":os",
+)
+
+constraint_value(
+    name = "macos",
+    constraint_setting = ":os",
+)
+
+constraint_value(
+    name = "windows",
+    constraint_setting = ":os",
+)
+PLAT
+log "platforms repo: prebuilts/platforms (arm64 is a concrete constraint_value)"
+
 cat > WORKSPACE.bazel <<'EOF'
 workspace(name = "kleaf")
+
+# Override Bazel's vendored @platforms so cpu:arm64 is a real constraint_value
+# (vendored repo makes it an alias of aarch64, which breaks Kleaf's arch check).
+local_repository(
+    name = "platforms",
+    path = "prebuilts/platforms",
+)
 
 load("//build/kernel/kleaf:workspace.bzl", "define_kleaf_workspace")
 load("//build/bazel_mgk_rules:kleaf/key_value_repo.bzl", "key_value_repo")
