@@ -56,6 +56,27 @@ fetch_aosp() {
   fi
 }
 
+# Gitiles "+archive" for a subtree: the only way to get prebuilt binaries whose
+# repo is not published as a Bazel package. Ref is a branch name, plain form.
+fetch_archive() {
+  local repo="$1" ref="$2" sub="$3" dest="$4" required="${5:-0}"
+  if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
+    log "reuse $dest"
+    return 0
+  fi
+  log "fetch prebuilt $repo @ $ref : $sub -> $dest"
+  mkdir -p "$dest"
+  if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+      "https://android.googlesource.com/$repo/+archive/$ref/$sub.tar.gz" \
+      | tar -xz -C "$dest"; then
+    log "ok $dest: $(find "$dest" -type f | wc -l) files, $(du -sh "$dest" 2>/dev/null | cut -f1)"
+    return 0
+  fi
+  log "WARN could not fetch $repo/$sub"
+  [[ "$required" == "1" ]] && return 1
+  return 0
+}
+
 clone_or_link() {
   local url="$1" ref="$2" dest="$3" local_src="${4:-}"
   if [[ -e "$dest" ]]; then
@@ -212,42 +233,81 @@ fi
 # :bin/llvm-strings as a source file.
 touch prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/BUILD.bazel
 
-# Hermetic build-tools shims
+# --- real prebuilts ---------------------------------------------------------
+# Verified endpoints (2026-12-01): build-tools linux-x86 79 MB, path/linux-x86
+# symlink farm 2.4 KB, gcc glibc2.17 sysroot 24.7 MB. A host-tool shim that
+# points at a missing file is worse than no shim: bazel reports
+# "is not executable" and the real cause stays invisible.
+fetch_archive "platform/prebuilts/build-tools" "android14-release" \
+  "linux-x86" prebuilts/build-tools/linux-x86
+fetch_archive "platform/prebuilts/build-tools" "android14-release" \
+  "path/linux-x86" prebuilts/build-tools/path/linux-x86
+fetch_archive "platform/prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8" \
+  "android14-release" "sysroot" \
+  prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8/sysroot
+
+# musl python wrapper: Kleaf references py3-cmd as a host tool.
+mkdir -p prebuilts/build-tools/linux_musl-x86/bin
 cat > prebuilts/build-tools/linux_musl-x86/bin/py3-cmd <<'EOF'
 #!/bin/sh
 exec python3 "$@"
 EOF
 chmod +x prebuilts/build-tools/linux_musl-x86/bin/py3-cmd
-for t in bash cat cp mkdir rm ln mv find sed awk grep sort uniq head tail \
-         cut tr wc stat date readlink realpath dirname basename touch chmod \
-         install xargs tee true false sleep timeout expr diff cmp gzip \
-         bzip2 xz unzip zipinfo python3 make bc flex bison lz4 zstd cpio tar \
-         sha1sum sha256sum sha512sum md5sum nproc uname id hostname which \
-         openssl pahole dtc depmod; do
+
+# Host fallbacks only for names the real prebuilts do not carry.
+for t in bash cat cp mkdir rm ln mv find sed grep sort uniq head tail cut tr \
+         wc stat date readlink realpath dirname basename touch chmod install \
+         xargs tee true false sleep timeout expr diff cmp gzip bzip2 xz unzip \
+         zipinfo python3 make bc flex bison lz4 zstd cpio tar sha1sum \
+         sha256sum sha512sum md5sum nproc uname id hostname which openssl \
+         pahole dtc depmod; do
+  [[ -e "prebuilts/build-tools/path/linux-x86/$t" ]] && continue
   p="$(command -v "$t" || true)"
-  if [[ "$p" == /* ]]; then
+  [[ "$p" == /* && -x "$p" ]] && \
     ln -sfn "$p" "prebuilts/build-tools/path/linux-x86/$t"
-  fi
-done
-
-# kernel-build-tools: use a few host tools; full repo is unnecessary for probe.
-ln -sfn /usr/bin/true  prebuilts/build-tools/path/linux-x86/true
-ln -sfn /usr/bin/false prebuilts/build-tools/path/linux-x86/false
-
-for t in dtc pahole lz4 zstd cpio; do
-  p="$(command -v "$t" || true)"
-  [[ -n "$p" ]] && ln -sf "$p" "prebuilts/kernel-build-tools/linux-x86/bin/$t"
 done
 
 # kernel_env does ctx.files._linux_x86_libs[0].dirname; it must be non-empty.
 mkdir -p prebuilts/kernel-build-tools/linux-x86/lib64
 touch prebuilts/kernel-build-tools/linux-x86/lib64/libplaceholder.so
 
+# A dangling or non-executable entry under these dirs aborts hermetic_tools with
+# the misleading "is not executable". Repair from real prebuilts, then from the
+# host, and only then write an explicit stub that fails loudly when invoked.
+harden_tools() {
+  local dir="$1" name f p cand fixed=0 stubs=0
+  [[ -d "$dir" ]] || return 0
+  for f in "$dir"/*; do
+    name="$(basename "$f")"
+    [[ -x "$f" ]] && continue
+    for cand in "prebuilts/build-tools/linux-x86/bin/$name" \
+                "prebuilts/build-tools/path/linux-x86/$name" \
+                "prebuilts/kernel-build-tools/linux-x86/bin/$name"; do
+      if [[ -x "$cand" ]]; then
+        rm -f "$f"; ln -sfn "$(realpath "$cand")" "$f"
+        fixed=$((fixed+1)); continue 2
+      fi
+    done
+    p="$(command -v "$name" || true)"
+    if [[ "$p" == /* && -x "$p" ]]; then
+      rm -f "$f"; ln -sfn "$p" "$f"; fixed=$((fixed+1)); continue
+    fi
+    rm -f "$f"
+    printf '#!/bin/sh\necho "probe stub: %s not in public prebuilts" >&2\nexit 127\n' "$name" > "$f"
+    chmod +x "$f"; stubs=$((stubs+1))
+  done
+  log "harden $dir: repaired=$fixed stubs=$stubs"
+}
+harden_tools build/kernel/build-tools/path/linux-x86
+harden_tools prebuilts/build-tools/path/linux-x86
+harden_tools prebuilts/build-tools/linux-x86/bin
+harden_tools prebuilts/kernel-build-tools/linux-x86/bin
+
 cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
 package(default_visibility = ["//visibility:public"])
 filegroup(
     name = "linux-x86",
-    srcs = glob(["linux-x86/**"], allow_empty = True),
+    srcs = glob(["linux-x86/**", "path/**"], allow_empty = True),
 )
 filegroup(
     name = "linux-x86-libs",
@@ -291,18 +351,19 @@ fi
 mkdir -p vendor/mediatek/kernel_modules
 
 # build/kernel/BUILD.bazel globs build-tools/sysroot/** with allow_empty=False.
-# Public Motorola build/kernel does not ship this directory; provide a
-# placeholder so the package can load. Real sysroot is only needed at compile,
-# not at --nobuild analysis.
-# The repo has build-tools/sysroot as a dangling symlink to a prebuilt GCC
-# sysroot that is not published. Replace it with a real directory; otherwise
-# mkdir -p fails with "File exists" and the glob stays empty.
-if [[ -L build/kernel/build-tools/sysroot ]]; then
+# The repo ships it as a dangling symlink to a prebuilt GCC sysroot. We now fetch
+# that sysroot for real (glibc2.17 archive, 24.7 MB) and link it; a placeholder
+# stays as fallback so analysis never dies on a download hiccup.
+if [[ -d prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8/sysroot/usr ]]; then
+  rm -rf build/kernel/build-tools/sysroot
+  ln -sfn ../../../prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8/sysroot \
+    build/kernel/build-tools/sysroot
+  log "sysroot: real gcc sysroot linked"
+else
   rm -f build/kernel/build-tools/sysroot
-fi
-mkdir -p build/kernel/build-tools/sysroot
-if [[ -z "$(ls -A build/kernel/build-tools/sysroot 2>/dev/null)" ]]; then
+  mkdir -p build/kernel/build-tools/sysroot
   echo "probe placeholder" > build/kernel/build-tools/sysroot/placeholder.txt
+  log "sysroot: WARN placeholder (real sysroot download failed)"
 fi
 
 if [[ ! -e tools/bazel ]]; then
@@ -319,14 +380,13 @@ cat > prebuilts/build-tools/linux-x86/bin/py3-cmd <<'PYEOF'
 exec python3 "$@"
 PYEOF
 chmod +x prebuilts/build-tools/linux-x86/bin/py3-cmd
-touch prebuilts/build-tools/linux-x86/bin/toybox
 
 cat > prebuilts/build-tools/BUILD.bazel <<'BUILDEOF'
 package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "linux-x86",
-    srcs = glob(["linux-x86/**"], allow_empty = True),
+    srcs = glob(["linux-x86/**", "path/**"], allow_empty = True),
 )
 
 filegroup(
