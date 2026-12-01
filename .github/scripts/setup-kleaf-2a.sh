@@ -431,32 +431,22 @@ package(default_visibility = ["//visibility:public"])
 
 constraint_setting(name = "cpu")
 
-constraint_value(
-    name = "arm64",
-    constraint_setting = ":cpu",
-)
+# Superset of Bazel's vendored cpu list. Any repo in the workspace may reference
+# any of these -- e.g. the auto-generated JDK toolchain repos reference
+# @platforms//cpu:ppc -- and a missing value surfaces later as a toolchain
+# resolution failure that reads nothing like "missing constraint".
+[
+    constraint_value(name = n, constraint_setting = ":cpu")
+    for n in [
+        "x86_32", "x86_64", "ppc", "ppc32", "ppc64le", "arm", "armv7",
+        "arm64", "mips64", "riscv32", "riscv64", "s390x", "wasm32", "wasm64",
+    ]
+]
 
-constraint_value(
-    name = "arm",
-    constraint_setting = ":cpu",
-)
-
-constraint_value(
-    name = "i386",
-    constraint_setting = ":cpu",
-)
-
-constraint_value(
-    name = "x86_64",
-    constraint_setting = ":cpu",
-)
-
-constraint_value(
-    name = "riscv64",
-    constraint_setting = ":cpu",
-)
-
-# Alias only, like AOSP: the canonical value is arm64, so .label.name is arm64.
+# AOSP names the canonical arm64 constraint "arm64" and exposes aarch64 as an
+# alias; Kleaf's _get_target_arch() returns .label.name, which is only "arm64"
+# under this shape. Bazel's vendored repo does the opposite (alias arm64 ->
+# aarch64) and makes the build.config arch check fail with ARCH=arm64.
 alias(
     name = "aarch64",
     actual = ":arm64",
@@ -467,27 +457,22 @@ package(default_visibility = ["//visibility:public"])
 
 constraint_setting(name = "os")
 
-constraint_value(
-    name = "android",
-    constraint_setting = ":os",
-)
+[
+    constraint_value(name = n, constraint_setting = ":os")
+    for n in [
+        "android", "chromiumos", "freebsd", "fuchsia", "ios", "linux", "macos",
+        "netbsd", "none", "openbsd", "tvos", "visionos", "wasi", "watchos",
+        "windows", "aix", "solaris", "illumos", "hurd", "emscripten", "qnx",
+        "vxworks",
+    ]
+]
 
-constraint_value(
-    name = "linux",
-    constraint_setting = ":os",
-)
-
-constraint_value(
-    name = "macos",
-    constraint_setting = ":os",
-)
-
-constraint_value(
-    name = "windows",
-    constraint_setting = ":os",
+alias(
+    name = "osx",
+    actual = ":macos",
 )
 PLAT
-log "platforms repo: prebuilts/platforms (arm64 is a concrete constraint_value)"
+log "platforms repo: prebuilts/platforms (cpu/os supersets; arm64 concrete, aarch64 alias)"
 
 cat > WORKSPACE.bazel <<'EOF'
 workspace(name = "kleaf")
