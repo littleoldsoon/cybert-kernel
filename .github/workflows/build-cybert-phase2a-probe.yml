@@ -147,20 +147,19 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/.github/output"
           mkdir -p "$OUT"
-          for f in /mnt/build/probe-all.log \
-                   /mnt/build/kleaf-ws/probe-query.log \
-                   /mnt/build/kleaf-ws/probe-nobuild.log \
-                   /mnt/build/kleaf-ws/probe-l1-query.log \
-                   /mnt/build/kleaf-ws/probe-l1-config.log
+          for f in \
+            /mnt/build/probe-all.log \
+            /mnt/build/kleaf-ws/probe-query.log \
+            /mnt/build/kleaf-ws/probe-nobuild.log \
+            /mnt/build/kleaf-ws/probe-l1-query.log \
+            /mnt/build/kleaf-ws/probe-l1-config.log \
             /mnt/build/kleaf-ws/probe-l1-diag.log \
-                   /mnt/build/kleaf-ws/probe-build.log \
-                   /mnt/build/kleaf-ws/probe-dist.log \
-                   "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION"; do
-            if [ -f "$f" ]; then
-              cp -f "$f" "$OUT/$(basename "$f")"
-            fi
+            /mnt/build/kleaf-ws/probe-build.log \
+            /mnt/build/kleaf-ws/probe-dist.log \
+            "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" ; do
+            if [ -f "$f" ]; then cp -f "$f" "$OUT/$(basename "$f")"; fi
           done
-          find /mnt/build/kleaf-ws/bazel-bin -name '.config' -o -name 'build.config' 2>/dev/null \
+          find /mnt/build/kleaf-ws/bazel-bin \( -name '.config' -o -name 'build.config' \) 2>/dev/null \
             | head -5 | while read -r f; do cp -f "$f" "$OUT/$(basename "$f")" 2>/dev/null || true; done
           ls -la "$OUT"
 
@@ -169,7 +168,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}
-          path: .github/output/
+          # Primary: the flattened copy. Fallbacks: raw logs on the runner, so a
+          # broken copy step can never cost us a run's evidence again.
+          path: |
+            .github/output/
+            /mnt/build/probe-all.log
+            /mnt/build/kleaf-ws/*.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -181,7 +185,7 @@ jobs:
             echo ""
             echo "- level: \`${{ inputs.level }}\`"
             echo "- outcome: \`${{ steps.probe.outcome }}\`"
-            echo "- logs: artifact \`cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}-logs\`"
+            echo "- logs: artifact \`cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}\`"
             echo "- revision: \`$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" 2>/dev/null || echo missing)\`"
             echo ""
             echo "This is a probe; do not flash any output."
