@@ -28,7 +28,9 @@ MGK_BRANCH="android-14-release-u3uc34.63-31-6"
 CLANG_VERSION="r487747c"
 BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 
-log() { printf '\n==== %s ====\n' "$*"; }
+# Diagnostics go to stderr: command substitutions like $(choose_overlays ...)
+# must never capture log lines into a value that ends up in build.config.
+log() { printf '\n==== %s ====\n' "$*" >&2; }
 
 # Marker has ONE source of truth: .github/scripts/PROBE_REVISION.
 PROBE_REV="$(cat "$(dirname "${BASH_SOURCE[0]}")/PROBE_REVISION" 2>/dev/null | tr -d '[:space:]')"
@@ -474,6 +476,14 @@ alias(
     actual = ":macos",
 )
 PLAT
+# Same story for the mainline device-modules package (mgk.bzl:237).
+mkdir -p kernel_device_modules-mainline
+cat > kernel_device_modules-mainline/BUILD.bazel <<'KDMSTUB'
+package(default_visibility = ["//visibility:public"])
+
+filegroup(name = "mgk_configs")
+KDMSTUB
+
 # `mgk.bzl` selects `//kernel:kernel_aarch64_sources` / `//kernel:mgk_configs`
 # on the default branch of kernel_version; deps() evaluates every branch, so the
 # package must exist even though we only build 6.1.
@@ -600,6 +610,33 @@ define_mgk(
 )
 EOF
 
+# --- moto overlay: derived from the stock .config, shipped in the repo --------
+# `kernel/configs/moto` is not in the public device-modules repo. We reconstruct
+# it as a data derivation (tools/derive_moto_overlay.py) and ship it under
+# .github/overlays/. A comment-only file is NOT installed: pretending to apply
+# an empty overlay is worse than dropping it, because the config would silently
+# stay at gki+mgk defaults.
+install_derived_overlay() {
+  local src="" cand kdm="$WS/kernel_device_modules-6.1"
+  for cand in "$(dirname "${BASH_SOURCE[0]}")/../overlays/moto.config" "overlays/moto.config"; do
+    [ -f "$cand" ] && { src="$cand"; break; }
+  done
+  if [ -z "$src" ]; then
+    log "overlay: no derived moto.config in repo (.github/overlays/moto.config absent)"
+    return 0
+  fi
+  local n
+  n="$(grep -cE '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$src" 2>/dev/null || true)"
+  if [ "${n:-0}" -lt 1 ]; then
+    log "overlay: $src has no CONFIG lines (placeholder) - not installing it"
+    return 0
+  fi
+  mkdir -p "$kdm/kernel/configs"
+  cp -f "$src" "$kdm/kernel/configs/moto"
+  log "overlay: installed derived moto.config ($n lines) -> $kdm/kernel/configs/moto"
+}
+install_derived_overlay
+
 # Defconfig overlays live in kernel_device_modules-6.1/kernel/configs/<name>.
 # Motorola's "moto" overlay is NOT in the public repo (the dir has aging/eng/
 # kasan/... but no "moto"), so requesting it aborts merge_config.sh.
@@ -617,6 +654,14 @@ choose_overlays() {
 }
 DEFCONFIG_OVERLAYS="$(choose_overlays "${DEFCONFIG_OVERLAYS-moto}")"
 export DEFCONFIG_OVERLAYS
+# A value with whitespace-only tokens is legitimate ("a b"), anything that
+# looks like a log banner or a path is not: fail here rather than inside make.
+case "$DEFCONFIG_OVERLAYS" in
+  *"===="*|*/*|*" "*" "*)
+    log "FATAL: DEFCONFIG_OVERLAYS is polluted: '$DEFCONFIG_OVERLAYS'"
+    exit 5
+    ;;
+esac
 log "DEFCONFIG_OVERLAYS='${DEFCONFIG_OVERLAYS}'"
 export KERNEL_VERSION="kernel-6.1"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
