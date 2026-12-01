@@ -188,19 +188,15 @@ filegroup(
 )
 EOF
 
-# Define the toolchain target in the existing kleaf package.
-if ! grep -q "clang_toolchain(" prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel; then
+# A14 kleaf/BUILD.bazel already declares android_arm64_clang_toolchain.
+# Register version-named aliases so register.bzl can target r487747c.
+if ! grep -q 'alias(name = "r487747c"' prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel; then
   cat >> prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel <<'EOF'
 
-load(":clang_toolchain.bzl", "clang_toolchain")
-
-clang_toolchain(
-    name = "r487747c",
-    clang_version = "r487747c",
-    target_cpu = "aarch64",
-    target_os = "android",
-    ndk_triple = "aarch64-linux-android31",
-)
+# Probe aliases: Motorola's prebuilts expose version-named toolchain targets.
+alias(name = "r450784e", actual = ":android_arm64_clang_toolchain")
+alias(name = "r475365b", actual = ":android_arm64_clang_toolchain")
+alias(name = "r487747c", actual = ":android_arm64_clang_toolchain")
 EOF
 fi
 
