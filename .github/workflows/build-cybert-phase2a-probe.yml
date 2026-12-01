@@ -107,10 +107,27 @@ jobs:
           python3 --version
 
       - name: Verify probe script revision
+        # Non-blocking on purpose: a stale checkout must not kill the run, it must be visible.
+        # The real gate is the marker line at the top of probe-all.log (and the summary below).
         run: |
-          grep -q "PROBE_MARKER 2026-12-01T21:45" "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" || {
-            echo "STALE SCRIPT: the checkout does not contain PROBE_MARKER 2026-12-01T21:45"
-            echo "Update/commit .github/scripts/setup-kleaf-2a.sh before running."
+          REVFILE="$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION"
+          ACTUAL=$(cat "$REVFILE" 2>/dev/null | tr -d '[:space:]')
+          SCRIPT_READS_REV=$(grep -c 'PROBE_REVISION' "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" || true)
+          echo "repo PROBE_REVISION: ${ACTUAL:-<missing>}"
+          echo "script reads PROBE_REVISION: ${SCRIPT_READS_REV} occurrence(s) (want >=1)"
+          # No hardcoded expected value: a second copy of "truth" is exactly how the
+          # previous run got blocked. The revision is whatever the checkout says; the
+          # run's own first log line (marker) is the evidence of what actually ran.
+          if [ ! -f "$REVFILE" ]; then
+            echo "::warning::PROBE_REVISION missing in checkout — the script will log PROBE_MARKER unknown"
+          fi
+          if [ "${SCRIPT_READS_REV:-0}" -lt 1 ]; then
+            echo "::warning::setup-kleaf-2a.sh does not read PROBE_REVISION — this checkout predates the single-source-of-truth fix"
+          fi
+          echo "revision: ${ACTUAL:-<missing>}"
+          # hard requirement: the marker must be produced by the run, so grep the script for the log line
+          grep -q 'PROBE_MARKER' "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" || {
+            echo "FATAL: the script never logs a PROBE_MARKER line; refusing to run a blind probe."
             exit 1
           }
 
@@ -129,7 +146,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cybert-phase2a-${{ inputs.flavor }}-logs
+          name: cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}-logs
           path: |
             /mnt/build/probe-all.log
             /mnt/build/kleaf-ws/probe-query.log
@@ -138,6 +155,7 @@ jobs:
             /mnt/build/kleaf-ws/probe-l1-config.log
             /mnt/build/kleaf-ws/probe-build.log
             /mnt/build/kleaf-ws/probe-dist.log
+            ${{ github.workspace }}/.github/scripts/PROBE_REVISION
           if-no-files-found: warn
           retention-days: 14
 
@@ -149,7 +167,8 @@ jobs:
             echo ""
             echo "- level: \`${{ inputs.level }}\`"
             echo "- outcome: \`${{ steps.probe.outcome }}\`"
-            echo "- logs: artifact \`cybert-phase2a-${{ inputs.flavor }}-logs\`"
+            echo "- logs: artifact \`cybert-phase2a-${{ inputs.flavor }}-${{ inputs.level }}-logs\`"
+            echo "- revision: \`$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" 2>/dev/null || echo missing)\`"
             echo ""
             echo "This is a probe; do not flash any output."
             df -h /mnt/build || true
