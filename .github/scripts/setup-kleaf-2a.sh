@@ -144,6 +144,7 @@ fi
 cat > prebuilts/clang/host/linux-x86/kleaf/register.bzl <<'EOF'
 def register_clang_toolchains():
     native.register_toolchains(
+        "//prebuilts/clang/host/linux-x86/kleaf:linux_x86_64_clang_toolchain",
         "//prebuilts/clang/host/linux-x86/kleaf:android_arm64_clang_toolchain",
     )
 EOF
