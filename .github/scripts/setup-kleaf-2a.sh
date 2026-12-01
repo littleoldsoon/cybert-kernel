@@ -143,7 +143,9 @@ fi
 # toolchain for r487747c using the AOSP clang_toolchain macro.
 cat > prebuilts/clang/host/linux-x86/kleaf/register.bzl <<'EOF'
 def register_clang_toolchains():
-    native.register_toolchains("//prebuilts/clang/host/linux-x86/kleaf:r487747c")
+    native.register_toolchains(
+        "//prebuilts/clang/host/linux-x86/kleaf:android_arm64_clang_toolchain",
+    )
 EOF
 
 # clang-r487747c package: actual binaries + includes.
