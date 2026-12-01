@@ -176,6 +176,31 @@ jobs:
           set -o pipefail
           bash "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" "$WS" 2>&1 | tee /mnt/build/probe-all.log
 
+      - name: Derive overlay delta from the stock .config
+        if: always()
+        continue-on-error: true
+        run: |
+          # Data derivation, not guesswork: diff the resolved .config we built
+          # against the stock .config extracted from the factory boot.img.
+          CFG="$(find -L /mnt/build/kleaf-ws/bazel-bin -name '.config' 2>/dev/null | head -1 || true)"
+          STOCK=""
+          for c in "$GITHUB_WORKSPACE/baseline/stock-config-6.1.115.txt" \
+                   "$GITHUB_WORKSPACE/.github/baseline/stock-config-6.1.115.txt"; do
+            [ -f "$c" ] && { STOCK="$c"; break; }
+          done
+          TOOL="$GITHUB_WORKSPACE/tools/derive_moto_overlay.py"
+          if [ -z "$CFG" ];    then echo "::warning::no .config produced; cannot derive overlay delta"; exit 0; fi
+          if [ -z "$STOCK" ];  then echo "::warning::stock config not found in checkout"; exit 0; fi
+          if [ ! -f "$TOOL" ]; then echo "::warning::tools/derive_moto_overlay.py not in checkout"; exit 0; fi
+          mkdir -p /mnt/build/derive
+          echo "our config : $CFG"
+          echo "stock config: $STOCK"
+          python3 "$TOOL" --stock "$STOCK" --ours "$CFG" \
+            --out /mnt/build/derive/moto.config \
+            --report /mnt/build/derive/moto-report.json \
+            --kernel-tree /mnt/build/kleaf-ws/kernel-6.1 \
+            | tee /mnt/build/derive/derive.log
+
       - name: Collect outputs into .github/output
         if: always()
         run: |
@@ -191,6 +216,9 @@ jobs:
             /mnt/build/kleaf-ws/probe-platforms.log \
             /mnt/build/kleaf-ws/probe-build.log \
             /mnt/build/kleaf-ws/probe-dist.log \
+            /mnt/build/derive/moto.config \
+            /mnt/build/derive/moto-report.json \
+            /mnt/build/derive/derive.log \
             "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" ; do
             if [ -f "$f" ]; then cp -f "$f" "$OUT/$(basename "$f")"; fi
           done
@@ -209,6 +237,7 @@ jobs:
             .github/output/
             /mnt/build/probe-all.log
             /mnt/build/kleaf-ws/*.log
+            /mnt/build/derive/*
           if-no-files-found: warn
           retention-days: 14
 
