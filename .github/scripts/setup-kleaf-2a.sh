@@ -474,6 +474,17 @@ alias(
     actual = ":macos",
 )
 PLAT
+# `mgk.bzl` selects `//kernel:kernel_aarch64_sources` / `//kernel:mgk_configs`
+# on the default branch of kernel_version; deps() evaluates every branch, so the
+# package must exist even though we only build 6.1.
+mkdir -p kernel
+cat > kernel/BUILD.bazel <<'KSTUB'
+package(default_visibility = ["//visibility:public"])
+
+filegroup(name = "kernel_aarch64_sources")
+filegroup(name = "mgk_configs")
+KSTUB
+
 log "platforms repo: prebuilts/platforms (cpu/os supersets; arm64 concrete, aarch64 alias)"
 
 cat > WORKSPACE.bazel <<'EOF'
@@ -589,7 +600,24 @@ define_mgk(
 )
 EOF
 
-export DEFCONFIG_OVERLAYS="${DEFCONFIG_OVERLAYS:-moto}"
+# Defconfig overlays live in kernel_device_modules-6.1/kernel/configs/<name>.
+# Motorola's "moto" overlay is NOT in the public repo (the dir has aging/eng/
+# kasan/... but no "moto"), so requesting it aborts merge_config.sh.
+# Drop overlays whose fragment is missing, and say so loudly.
+choose_overlays() {
+  local requested="${1:-}" kept="" o kdm="$WS/kernel_device_modules-6.1"
+  for o in $requested; do
+    if [ -e "$kdm/kernel/configs/$o" ]; then
+      kept="$kept $o"
+    else
+      log "overlay '$o' requested but $kdm/kernel/configs/$o is missing (private?) - dropping it"
+    fi
+  done
+  echo $kept
+}
+DEFCONFIG_OVERLAYS="$(choose_overlays "${DEFCONFIG_OVERLAYS-moto}")"
+export DEFCONFIG_OVERLAYS
+log "DEFCONFIG_OVERLAYS='${DEFCONFIG_OVERLAYS}'"
 export KERNEL_VERSION="kernel-6.1"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
@@ -643,7 +671,11 @@ IMAGE_TARGET="${BASE_TARGET}/Image.lz4"
 DIST_TARGET="${PKG}:mgk_64_k61_dist.user"
 
 PROBE_LEVEL="${PROBE_LEVEL:-l0}"
-BAZEL_FLAGS=(--config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64)
+# --verbose_failures: print the exact failing command line; without it a
+# sandboxed compile failure is just "failed" with no argv to reproduce.
+BAZEL_FLAGS=(--config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64
+             --verbose_failures)
+[[ -n "${KLEAF_MAKE_JOBS:-}" ]] && BAZEL_FLAGS+=("--//build/kernel/kleaf:make_jobs=$KLEAF_MAKE_JOBS")
 
 run_bazel() {  # run_bazel <level> <logfile> [bazel build args...]
   local level="$1" logfile="$2"; shift 2
