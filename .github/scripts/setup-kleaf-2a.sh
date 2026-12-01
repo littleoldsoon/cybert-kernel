@@ -30,7 +30,7 @@ BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 
 log() { printf '\n==== %s ====\n' "$*"; }
 
-log "PROBE_MARKER 2026-12-01T21:45 script=probe-levels run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+log "PROBE_MARKER 2026-12-01T22:00 script=l1-unblock-workspace run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 fetch_aosp() {
   local repo="$1" branch="$2" dest="$3"
@@ -375,6 +375,25 @@ new_local_repository(
     build_file = "//build/bazel_mgk_rules:kleaf/BUILD.ko",
 )
 EOF
+
+# Kleaf's --workspace_status_command (workspace_status.sh) hard-fails unless a
+# file literally named WORKSPACE exists at the workspace root; WORKSPACE.bazel
+# alone is not enough. Keep both, identical, so stamping works.
+cp WORKSPACE.bazel WORKSPACE
+ls -l WORKSPACE WORKSPACE.bazel
+
+# mgk.bzl selects on //build/bazel_mgk_rules:kernel_version and one select
+# branch points at //kernel-mainline:*. `bazel query deps()` loads every
+# branch, so an empty package here keeps graph discovery working; the mainline
+# branch is never analyzed (kernel_version=6.1), so it needs no real content.
+mkdir -p kernel-mainline
+if [[ ! -f kernel-mainline/BUILD.bazel ]]; then
+  cat > kernel-mainline/BUILD.bazel <<'EOFB'
+# Placeholder so `bazel query deps()` can load the mainline select branch.
+# Never analyzed: build uses --//build/bazel_mgk_rules:kernel_version=6.1.
+package(default_visibility = ["//visibility:public"])
+EOFB
+fi
 
 # Minimal BUILD for kernel-only: do not load vendor module lists.
 cat > kernel_device_modules-6.1/BUILD.bazel <<'EOF'
