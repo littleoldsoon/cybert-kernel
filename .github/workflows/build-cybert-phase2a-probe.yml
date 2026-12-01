@@ -151,7 +151,8 @@ jobs:
                    /mnt/build/kleaf-ws/probe-query.log \
                    /mnt/build/kleaf-ws/probe-nobuild.log \
                    /mnt/build/kleaf-ws/probe-l1-query.log \
-                   /mnt/build/kleaf-ws/probe-l1-config.log \
+                   /mnt/build/kleaf-ws/probe-l1-config.log
+            /mnt/build/kleaf-ws/probe-l1-diag.log \
                    /mnt/build/kleaf-ws/probe-build.log \
                    /mnt/build/kleaf-ws/probe-dist.log \
                    "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION"; do
