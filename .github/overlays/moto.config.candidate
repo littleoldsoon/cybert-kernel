@@ -1,0 +1,30 @@
+# CANDIDATE - not active. Rename to moto.config (or copy its CONFIG lines there)
+# after the L2 Image.lz4 run, so a compile failure cannot be confounded by
+# config churn. Derived by .github/scripts/derive_moto_overlay.py from
+# .github/baseline/stock-config-6.1.115.txt vs the rev18 CI .config.
+#
+# Rationale: these are symbols where the stock kernel and our gki+mgk merge
+# disagree. Stock is the state that actually boots, so stock wins - except
+# for the REVIEW block below, which is deliberately NOT applied.
+
+# CONFIG_ARCH_MEDIATEK is not set
+# CONFIG_CFG80211 is not set
+# CONFIG_ARM_FFA_TRANSPORT is not set
+# CONFIG_ZRAM_WRITEBACK is not set
+# CONFIG_SYSCON_REBOOT_MODE is not set
+# CONFIG_GENERIC_ADC_THERMAL is not set
+# CONFIG_V4L2_FLASH_LED_CLASS is not set
+# CONFIG_LEDS_PWM is not set
+# CONFIG_IIO_KFIFO_BUF is not set
+# CONFIG_IIO_TRIGGERED_BUFFER is not set
+# CONFIG_ARM_DSU_PMU is not set
+# CONFIG_TEE is not set
+
+# --- REVIEW: NOT applied, kept for the record ---
+# CONFIG_MODULE_SIG_PROTECT: stock=y ours=n
+# CONFIG_MODULE_SIG_ALL: stock=y ours=n
+# CONFIG_TRIM_UNUSED_KSYMS: stock=y ours=n
+# CONFIG_MODULE_SIG_KEY: stock="certs/signing_key.pem" ours="$(DEVICE_MODULES_REL_DIR)/certs/mtk_signing_key.pem"
+
+# --- absent from our build, needs a tree check (not a fragment line yet) ---
+# not-set-in-ours: CONFIG_UNUSED_KSYMS_WHITELIST
