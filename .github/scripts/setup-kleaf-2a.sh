@@ -31,10 +31,17 @@ BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 # Diagnostics go to stderr: command substitutions like $(choose_overlays ...)
 # must never capture log lines into a value that ends up in build.config.
 log() { printf '\n==== %s ====\n' "$*" >&2; }
+# /tmp lives on the root filesystem, which maximize-build-space shrinks to a few
+# GB; the LVM volume at /mnt/build is the roomy one. Every scratch dir goes there.
+TMPROOT="${TMPROOT:-/mnt/build/probe-tmp}"
+mkdir -p "$TMPROOT" 2>/dev/null || TMPROOT="$(mktemp -d)"
+export TMPDIR="$TMPROOT"
+free_gb() { df -BG --output=avail "$1" 2>/dev/null | tail -1 | tr -dc '0-9'; }
 
 # Marker has ONE source of truth: .github/scripts/PROBE_REVISION.
 PROBE_REV="$(cat "$(dirname "${BASH_SOURCE[0]}")/PROBE_REVISION" 2>/dev/null | tr -d '[:space:]')"
 PROBE_REV="${PROBE_REV:-unknown}"
+log "disk: $(df -h /mnt/build 2>/dev/null | tail -1 | awk '{print $4" free on /mnt/build"}') / $(df -h / 2>/dev/null | tail -1 | awk '{print $4" free on /"}')"
 log "PROBE_MARKER ${PROBE_REV} run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 fetch_aosp() {
@@ -65,15 +72,21 @@ fetch_aosp() {
 # "gzip: unexpected end of file" 10 minutes in, with nothing to retry from.
 fetch_tarball() {  # fetch_tarball <url> <destdir> [attempts]
   local url="$1" dest="$2" attempts="${3:-3}" i tmp
+  mkdir -p "$TMPROOT"
   for ((i = 1; i <= attempts; i++)); do
-    tmp="$(mktemp -d)"
+    tmp="$(mktemp -d "$TMPROOT/dl.XXXXXX")"
+    if [ "$(free_gb "$TMPROOT")" -lt 6 ]; then
+      log "FATAL low space on $TMPROOT: $(free_gb "$TMPROOT") GB free, need >= 6 GB"
+      rm -rf "$tmp"; return 2
+    fi
     if curl -fL --retry 5 --retry-delay 3 --retry-all-errors \
          --connect-timeout 20 --max-time 3600 \
          -o "$tmp/dl.tgz" "$url" 2>/dev/null \
        && [ -s "$tmp/dl.tgz" ] && gzip -t "$tmp/dl.tgz" 2>/dev/null \
-       && tar -xzf "$tmp/dl.tgz" -C "$tmp"; then
-      mkdir -p "$dest"
-      cp -a "$tmp/." "$dest"/
+       && { mkdir -p "$dest"; tar -xzf "$tmp/dl.tgz" -C "$dest"; }; then
+      # Verified archive, extracted straight into place: copying would need
+      # twice the space (437 MB tar + ~3.5 GB tree) and this volume is the
+      # only large one.
       rm -rf "$tmp"
       return 0
     fi
