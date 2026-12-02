@@ -206,6 +206,31 @@ jobs:
             --kernel-tree /mnt/build/kleaf-ws/kernel-6.1 \
             | tee /mnt/build/derive/derive.log
 
+      - name: Diagnose who forces the symbols we tried to turn off
+        if: always()
+        continue-on-error: true
+        run: |
+          # merge_config.sh honours the fragment (log shows "New value: # CONFIG_X is
+          # not set"), yet olddefconfig puts some of them back - the usual cause is
+          # `select` from a symbol we left on. Only the CI tree is complete enough
+          # to answer this, so ask it here and ship the answer in the artifact.
+          TREE=/mnt/build/kleaf-ws/kernel-6.1
+          OUT=/mnt/build/derive/forced.log
+          SYMS="ARCH_MEDIATEK CFG80211 TEE ARM_DSU_PMU ZRAM_WRITEBACK MTK_EMI MTK_DRAMC MTK_MC"
+          : > "$OUT"
+          [ -d "$TREE" ] || { echo "no kernel tree at $TREE" > "$OUT"; cat "$OUT"; exit 0; }
+          for sym in $SYMS; do
+            {
+              echo "########## $sym ##########"
+              echo "--- selected by ---"
+              grep -rn --include='Kconfig*' -B2 "select $sym\b" "$TREE" 2>/dev/null | head -20
+              echo "--- definition ---"
+              grep -rn --include='Kconfig*' -A4 "^[[:space:]]*config $sym$" "$TREE" 2>/dev/null | head -20
+            } >> "$OUT"
+          done
+          wc -l "$OUT"
+          head -60 "$OUT"
+
       - name: Collect outputs into .github/output
         if: always()
         run: |
@@ -224,6 +249,7 @@ jobs:
             /mnt/build/derive/moto.config \
             /mnt/build/derive/moto-report.json \
             /mnt/build/derive/derive.log \
+            /mnt/build/derive/forced.log \
             "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" ; do
             if [ -f "$f" ]; then cp -f "$f" "$OUT/$(basename "$f")"; fi
           done
