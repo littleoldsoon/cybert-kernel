@@ -672,7 +672,12 @@ EOF
 # stay at gki+mgk defaults.
 install_derived_overlay() {
   local src="" cand kdm="$WS/kernel_device_modules-6.1"
-  for cand in "$(dirname "${BASH_SOURCE[0]}")/../overlays/moto.config" "overlays/moto.config"; do
+  # Accept both spellings: a hand-uploaded dir was once created as `overlay/`
+  # (missing "s") and the whole chain silently found nothing. Canonical is
+  # `.github/overlays/`; the singular is tolerated but reported.
+  local here; here="$(dirname "${BASH_SOURCE[0]}")"
+  for cand in "$here/../overlays/moto.config" "$here/../overlay/moto.config" \
+              "overlays/moto.config" "overlay/moto.config"; do
     [ -f "$cand" ] && { src="$cand"; break; }
   done
   if [ -z "$src" ]; then
@@ -685,9 +690,13 @@ install_derived_overlay() {
     log "overlay: $src has no CONFIG lines (placeholder) - not installing it"
     return 0
   fi
+  case "$src" in
+    */overlay/*|overlay/*)
+      log "overlay: WARNING using '$src' - canonical path is .github/overlays/moto.config (missing 's'?)" ;;
+  esac
   mkdir -p "$kdm/kernel/configs"
   cp -f "$src" "$kdm/kernel/configs/moto"
-  log "overlay: installed derived moto.config ($n lines) -> $kdm/kernel/configs/moto"
+  log "overlay: installed derived moto.config ($n lines) from $src -> $kdm/kernel/configs/moto"
 }
 install_derived_overlay
 
