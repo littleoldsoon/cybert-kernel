@@ -188,10 +188,15 @@ jobs:
                    "$GITHUB_WORKSPACE/.github/baseline/stock-config-6.1.115.txt"; do
             [ -f "$c" ] && { STOCK="$c"; break; }
           done
-          TOOL="$GITHUB_WORKSPACE/tools/derive_moto_overlay.py"
+          TOOL=""
+          for t in "$GITHUB_WORKSPACE/.github/scripts/derive_moto_overlay.py" \
+                   "$GITHUB_WORKSPACE/tools/derive_moto_overlay.py"; do
+            [ -f "$t" ] && { TOOL="$t"; break; }
+          done
           if [ -z "$CFG" ];    then echo "::warning::no .config produced; cannot derive overlay delta"; exit 0; fi
           if [ -z "$STOCK" ];  then echo "::warning::stock config not found in checkout"; exit 0; fi
-          if [ ! -f "$TOOL" ]; then echo "::warning::tools/derive_moto_overlay.py not in checkout"; exit 0; fi
+          if [ -z "$TOOL" ]; then echo "::warning::derive_moto_overlay.py not in checkout (.github/scripts or tools/)"; exit 0; fi
+          echo "tool        : $TOOL"
           mkdir -p /mnt/build/derive
           echo "our config : $CFG"
           echo "stock config: $STOCK"
@@ -222,8 +227,15 @@ jobs:
             "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" ; do
             if [ -f "$f" ]; then cp -f "$f" "$OUT/$(basename "$f")"; fi
           done
-          find /mnt/build/kleaf-ws/bazel-bin \( -name '.config' -o -name 'build.config' \) 2>/dev/null \
-            | head -5 | while read -r f; do cp -f "$f" "$OUT/$(basename "$f")" 2>/dev/null || true; done
+          # bazel-bin is a symlink: without -L find refuses to descend and the
+          # .config silently never reaches the artifact (this happened in rev17).
+          find -L /mnt/build/kleaf-ws/bazel-bin \( -name '.config' -o -name 'build.config' \) 2>/dev/null \
+            | head -5 | while read -r f; do
+                case "$(basename "$f")" in
+                  .config) cp -f "$f" "$OUT/our.config" 2>/dev/null || true ;;
+                  *)       cp -f "$f" "$OUT/$(basename "$f")" 2>/dev/null || true ;;
+                esac
+              done
           ls -la "$OUT"
 
       - name: Upload probe outputs
