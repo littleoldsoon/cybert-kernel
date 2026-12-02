@@ -60,6 +60,30 @@ fetch_aosp() {
 
 # Gitiles "+archive" for a subtree: the only way to get prebuilt binaries whose
 # repo is not published as a Bazel package. Ref is a branch name, plain form.
+# Download a .tar.gz to disk, verify it, then extract. `curl | tar` silently
+# accepts a truncated stream: a 437 MB clang tarball cut short shows up as
+# "gzip: unexpected end of file" 10 minutes in, with nothing to retry from.
+fetch_tarball() {  # fetch_tarball <url> <destdir> [attempts]
+  local url="$1" dest="$2" attempts="${3:-3}" i tmp
+  for ((i = 1; i <= attempts; i++)); do
+    tmp="$(mktemp -d)"
+    if curl -fL --retry 5 --retry-delay 3 --retry-all-errors \
+         --connect-timeout 20 --max-time 3600 \
+         -o "$tmp/dl.tgz" "$url" 2>/dev/null \
+       && [ -s "$tmp/dl.tgz" ] && gzip -t "$tmp/dl.tgz" 2>/dev/null \
+       && tar -xzf "$tmp/dl.tgz" -C "$tmp"; then
+      mkdir -p "$dest"
+      cp -a "$tmp/." "$dest"/
+      rm -rf "$tmp"
+      return 0
+    fi
+    log "download attempt $i/$attempts failed (truncated?): $url"
+    rm -rf "$tmp"
+    sleep $((i * 5))
+  done
+  return 1
+}
+
 fetch_archive() {
   local repo="$1" ref="$2" sub="$3" dest="$4" required="${5:-0}"
   if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
@@ -68,9 +92,7 @@ fetch_archive() {
   fi
   log "fetch prebuilt $repo @ $ref : $sub -> $dest"
   mkdir -p "$dest"
-  if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
-      "https://android.googlesource.com/$repo/+archive/$ref/$sub.tar.gz" \
-      | tar -xz -C "$dest"; then
+  if fetch_tarball "https://android.googlesource.com/$repo/+archive/$ref/$sub.tar.gz" "$dest"; then
     log "ok $dest: $(find "$dest" -type f | wc -l) files, $(du -sh "$dest" 2>/dev/null | cut -f1)"
     return 0
   fi
@@ -153,17 +175,17 @@ if [[ "${PROBE_SKIP_CLANG:-0}" == "1" ]]; then
   log "PROBE_SKIP_CLANG=1: using empty clang dir (query only)"
 elif [[ ! -x prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin/clang ]]; then
   log "download clang $CLANG_VERSION"
-  mkdir -p prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION
-  curl -fL --retry 3 \
+  fetch_tarball \
     "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-${CLANG_VERSION}.tar.gz" \
-    | tar -xz -C prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION
+    "prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION" \
+    || log "WARN clang download failed after 3 attempts"
 fi
 if [[ ! -d prebuilts/clang/host/linux-x86/kleaf ]]; then
   log "download clang kleaf wrappers"
-  mkdir -p prebuilts/clang/host/linux-x86/kleaf
-  curl -fL --retry 3 \
+  fetch_tarball \
     "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/kleaf.tar.gz" \
-    | tar -xz -C prebuilts/clang/host/linux-x86/kleaf
+    "prebuilts/clang/host/linux-x86/kleaf" \
+    || log "WARN kleaf wrappers download failed after 3 attempts"
 fi
 # Public AOSP wrappers do not include Motorola's register.bzl. Stub it so the
 # workspace can at least be analyzed; toolchain resolution is expected to fail.
@@ -505,6 +527,14 @@ package(default_visibility = ["//visibility:public"])
 filegroup(name = "kernel_aarch64_sources")
 filegroup(name = "mgk_configs")
 KSTUB
+
+# A WARN-downgraded clang download must not survive into toolchain resolution:
+# fail here, where the reason is obvious, instead of 10 minutes later.
+if [[ ! -x "prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin/clang" ]]; then
+  log "FATAL clang missing: prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin/clang not executable"
+  exit 7
+fi
+log "clang ok: $(prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin/clang --version | head -1)"
 
 log "platforms repo: prebuilts/platforms (cpu/os supersets; arm64 concrete, aarch64 alias)"
 
