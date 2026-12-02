@@ -244,6 +244,17 @@ fetch_archive "platform/prebuilts/build-tools" "android14-release" \
   "linux-x86" prebuilts/build-tools/linux-x86
 fetch_archive "platform/prebuilts/build-tools" "android14-release" \
   "path/linux-x86" prebuilts/build-tools/path/linux-x86
+# bison/flex data (m4sugar, skeletons). build/kernel/build-tools/path/linux-x86/bison
+# exports BISON_PKGDATADIR=prebuilts/build-tools/common/bison, so without this
+# tarball every `make defconfig` dies with "m4sugar/m4sugar.m4: cannot open".
+fetch_archive "platform/prebuilts/build-tools" "android14-release" \
+  "common" "prebuilts/build-tools/common"
+if [ -f prebuilts/build-tools/common/bison/m4sugar/m4sugar.m4 ]; then
+  log "bison data: ok ($(du -sh prebuilts/build-tools/common 2>/dev/null | cut -f1))"
+else
+  log "WARN bison data missing: prebuilts/build-tools/common/bison/m4sugar/m4sugar.m4"
+fi
+
 fetch_archive "platform/prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8" \
   "android14-release" "sysroot" \
   prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8/sysroot
