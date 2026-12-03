@@ -876,7 +876,12 @@ PROBE_LEVEL="${PROBE_LEVEL:-l0}"
 # sandboxed compile failure is just "failed" with no argv to reproduce.
 BAZEL_FLAGS=(--config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64
              --verbose_failures --keep_going
-             --jobs="${BAZEL_JOBS:-$(nproc)}")
+             --jobs="${BAZEL_JOBS:-$(nproc)}"
+             # TEMPORARY probe deviation: tools/bpf/resolve_btfids needs a python3
+             # that Kleaf's hermetic-tools cannot resolve inside the sandbox.
+             # BTF is debug info only - no boot or KMI dependency - so turn it off
+             # to get Image.lz4 out, then revisit (推进计划.md rev33).
+             --btf_debug_info=disable)
 [[ -n "${KLEAF_MAKE_JOBS:-}" ]] && BAZEL_FLAGS+=("--//build/kernel/kleaf:make_jobs=$KLEAF_MAKE_JOBS")
 
 run_bazel() {  # run_bazel <level> <logfile> [bazel build args...]
