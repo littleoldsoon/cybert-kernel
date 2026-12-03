@@ -424,6 +424,13 @@ SYSR=build/kernel/build-tools/sysroot
 if [ -d /usr/include/openssl ]; then
   mkdir -p "$SYSR/usr/include" "$SYSR/usr/lib"
   cp -a /usr/include/openssl "$SYSR/usr/include/" 2>/dev/null || true
+  # Debian/Ubuntu ship opensslconf.h under the multiarch triplet, not under
+  # /usr/include/openssl - without this sign-file dies on opensslconf.h.
+  mkdir -p "$SYSR/usr/include/openssl"
+  for d in /usr/include/*-linux-gnu/openssl; do
+    [ -d "$d" ] && { cp -a "$d/." "$SYSR/usr/include/openssl/" 2>/dev/null || true; }
+  done
+  log "openssl: multiarch headers merged ($(ls "$SYSR/usr/include/openssl" | wc -l) files)"
   cp -a /usr/lib/x86_64-linux-gnu/libssl.so* "$SYSR/usr/lib/" 2>/dev/null || true
   cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so* "$SYSR/usr/lib/" 2>/dev/null || true
   log "openssl: $(ls -d "$SYSR/usr/include/openssl" 2>/dev/null) + libs -> $SYSR/usr/lib"
@@ -435,12 +442,18 @@ fi
 # tree. A relative symlink there dangles inside the sandbox (the target is not a
 # declared input), so use a wrapper with an absolute interpreter path: system
 # binaries stay readable inside processwrapper-sandbox.
-for name in python3 python; do
-  w=prebuilts/build-tools/path/linux-x86/$name
-  mkdir -p "$(dirname "$w")"
-  rm -f "$w"
-  printf '#!/bin/sh\nexec /usr/bin/python3 "$@"\n' > "$w"
-  chmod +x "$w"
+# Both trees matter: hermetic_tools picks up build/kernel/build-tools/path/*
+# into the sandbox, while other rules look at prebuilts/build-tools/path/*.
+# A symlink into a non-input target dangles inside the sandbox, so both entries
+# become real wrapper files that exec an absolute system interpreter.
+for base in build/kernel/build-tools/path/linux-x86 prebuilts/build-tools/path/linux-x86; do
+  mkdir -p "$base"
+  for name in python3 python; do
+    w=$base/$name
+    rm -rf "$w"
+    printf '#!/bin/sh\nexec /usr/bin/python3 "$@"\n' > "$w"
+    chmod +x "$w"
+  done
 done
 log "python3: $(prebuilts/build-tools/path/linux-x86/python3 -V 2>&1 | head -1) (wrapper -> /usr/bin/python3)"
 
@@ -759,6 +772,33 @@ log "DEFCONFIG_OVERLAYS='${DEFCONFIG_OVERLAYS}'"
 export KERNEL_VERSION="kernel-6.1"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
+# --- fail-fast host tool probe (seconds, not a 20-minute build) -------------
+host_tools_check() {
+  local hostcc="$WS/prebuilts/clang/host/linux-x86/clang-$CLANG_VERSION/bin/clang"
+  local sysr="$WS/build/kernel/build-tools/sysroot"
+  local src="$TMPROOT/ossl_probe.c" bin="$TMPROOT/ossl_probe"
+  log "host-check: python3, openssl (headers+link), pahole"
+  printf '%s\n' "#include <openssl/opensslv.h>" "int main(void){return 0;}" > "$src"
+  if [ -x "$hostcc" ]; then
+    if "$hostcc" --sysroot="$sysr" "$src" -o "$bin" -lssl -lcrypto >/dev/null 2>&1; then
+      log "host-check: openssl PASS"
+    else
+      log "host-check: openssl FAIL ($("$hostcc" --sysroot="$sysr" "$src" -o "$bin" -lssl -lcrypto 2>&1 | head -3 | tr '\n' ' '))"
+    fi
+  else
+    log "host-check: openssl SKIP (no host clang)"
+  fi
+  local py
+  py="$("$WS/prebuilts/build-tools/path/linux-x86/python3" -V 2>&1 | head -1)"
+  case "$py" in Python\ 3*) log "host-check: python3 PASS ($py)";; *) log "host-check: python3 FAIL ($py)";; esac
+  if command -v pahole >/dev/null; then
+    log "host-check: pahole PASS ($(pahole --version 2>&1 | head -1))"
+  else
+    log "host-check: pahole FAIL (BTF step will fail later)"
+  fi
+}
+host_tools_check
+
 log "workspace ready: $WS"
 
 # --- platforms guard -------------------------------------------------------
@@ -812,7 +852,8 @@ PROBE_LEVEL="${PROBE_LEVEL:-l0}"
 # --verbose_failures: print the exact failing command line; without it a
 # sandboxed compile failure is just "failed" with no argv to reproduce.
 BAZEL_FLAGS=(--config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64
-             --verbose_failures)
+             --verbose_failures --keep_going
+             --jobs="${BAZEL_JOBS:-$(nproc)}")
 [[ -n "${KLEAF_MAKE_JOBS:-}" ]] && BAZEL_FLAGS+=("--//build/kernel/kleaf:make_jobs=$KLEAF_MAKE_JOBS")
 
 run_bazel() {  # run_bazel <level> <logfile> [bazel build args...]
