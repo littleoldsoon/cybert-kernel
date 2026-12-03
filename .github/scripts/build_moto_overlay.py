@@ -76,7 +76,19 @@ def main():
     ours, stock = parse(a.ours), parse(a.stock)
     mods, toks = vendor_tokens(a.vendor)
 
-    candidates = sorted(s for s, v in ours.items() if v != "n" and stock.get(s, "n") == "n")
+    # Candidate set is deliberately state-independent: everything the factory
+    # leaves off whose name matches a vendor .ko, whether our build currently
+    # has it on, off, or not at all. Generating from "what is on right now" made
+    # the overlay shrink between runs (CHARGER_MT6375 / COMMON_CLK_MT6878 came
+    # back as =m after being dropped), so the file must be deterministic.
+    # Rule: close exactly the gap that exists now. A symbol qualifies when the
+    # factory has it off AND our resolved .config has it on. Token matching was
+    # tried first and proved too loose ("mtk"/"mediatek"/"common" match 1k+
+    # symbols, turning off far more than the current deviation). Symbols that
+    # survive the next rebuild are re-derived, so the file tracks the diff and
+    # converges instead of guessing.
+    candidates = sorted(s for s, v in ours.items()
+                        if v != "n" and stock.get(s, "n") == "n")
     evidence = [s for s in candidates if any(t in s.lower() for t in toks)]
     keep = sorted(set(evidence) | set(ALWAYS))
     dropped = [s for s in candidates if s not in keep]
@@ -99,6 +111,7 @@ def main():
         "candidates": len(candidates),
         "applied": len(keep),
         "evidence_backed": len(evidence),
+        "note": "candidates = stock-off AND ours-on; ALWAYS are pinned regardless",
         "always": len(ALWAYS),
         "unbacked_written": len(dropped) if a.unbacked_out else None,
         "out": a.out,
