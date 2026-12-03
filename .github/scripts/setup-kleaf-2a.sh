@@ -440,11 +440,15 @@ old = """    sysroot_label = "//build/kernel:sysroot",
     sysroot_path = "build/kernel/build-tools/sysroot",
     target_cpu = "x86_64",
     target_os = "linux","""
-new = """    # patched by cybert probe: host tools link against the runner's glibc.
-    # Host tools are build-time only and never shipped, so hermeticity here buys
-    # nothing while a 2.17 sysroot cannot satisfy GLIBC_2.34 from host libs.
+new = """    # patched by cybert probe: host tools build against the runner itself.
+    # sysroot_label stays None (no extra inputs) but the *path* is "/" so clang
+    # gets --sysroot=/ : inside the Bazel sandbox the prebuilt clang cannot
+    # discover the runner's gcc installation by itself (its own path is a
+    # symlink farm there), which is why plain "no sysroot" fails with
+    # 'sys/types.h not found'. --sysroot=/ restores /usr/include and
+    # /usr/lib/gcc/x86_64-linux-gnu while keeping host-library ABI (glibc 2.39).
     sysroot_label = None,
-    sysroot_path = None,
+    sysroot_path = "/",
     target_cpu = "x86_64",
     target_os = "linux","""
 if old in src:
