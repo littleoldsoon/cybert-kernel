@@ -436,10 +436,16 @@ make_host_native_sysroot() {
     [ -d "$d" ] && cp -a "$d/." "$sysr/usr/include/openssl/" 2>/dev/null
   done
   local f
-  for f in libc.so libc.so.6 libm.so libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 \
+  # NB: /usr/lib/.../libc.so and libm.so are *linker scripts* pointing at
+  # absolute /lib/x86_64-linux-gnu/... - useless inside the sandbox and actively
+  # harmful (ld.lld: "cannot find /lib/x86_64-linux-gnu/libc.so.6 inside ...").
+  # Copy the real objects and provide our own relative symlinks instead.
+  for f in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 \
            crt1.o crti.o crtn.o Scrt1.o crtbeginS.o crtendS.o libc_nonshared.a libc.a; do
     cp -a "/usr/lib/x86_64-linux-gnu/$f" "$sysr/usr/lib/" 2>/dev/null || true
   done
+  ln -sf libc.so.6 "$sysr/usr/lib/libc.so" 2>/dev/null || true
+  ln -sf libm.so.6 "$sysr/usr/lib/libm.so" 2>/dev/null || true
   cp -a /usr/lib/x86_64-linux-gnu/libssl.so*    "$sysr/usr/lib/" 2>/dev/null || true
   cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so* "$sysr/usr/lib/" 2>/dev/null || true
   for f in libgcc.a libgcc_s.so.1 crtbeginS.o crtendS.o; do
@@ -447,6 +453,13 @@ make_host_native_sysroot() {
       [ -e "$g" ] && cp -a "$g" "$sysr/usr/lib/" 2>/dev/null
     done
   done
+  # -lgcc_s / -lssl / -lcrypto need the unversioned dev symlinks, which only
+  # exist when the -dev packages are installed.
+  [ -e "$sysr/usr/lib/libgcc_s.so" ]  || ln -sf libgcc_s.so.1  "$sysr/usr/lib/libgcc_s.so"  2>/dev/null || true
+  [ -e "$sysr/usr/lib/libssl.so" ]    || ln -sf libssl.so.3    "$sysr/usr/lib/libssl.so"    2>/dev/null || true
+  [ -e "$sysr/usr/lib/libcrypto.so" ] || ln -sf libcrypto.so.3 "$sysr/usr/lib/libcrypto.so" 2>/dev/null || true
+  # absolute interpreter paths in scripts would dangle; keep them relative-safe
+  rm -f "$sysr/usr/lib/libc.so.script" 2>/dev/null || true
 }
 if [ -d "$SYSR" ]; then
   make_host_native_sysroot "$SYSR"
