@@ -421,21 +421,38 @@ fi
 # module_layout CRC and every vendor .ko would refuse to load. So give the host
 # compiler the openssl headers/libs it wants instead.
 SYSR=build/kernel/build-tools/sysroot
-if [ -d /usr/include/openssl ]; then
-  mkdir -p "$SYSR/usr/include" "$SYSR/usr/lib"
-  cp -a /usr/include/openssl "$SYSR/usr/include/" 2>/dev/null || true
-  # Debian/Ubuntu ship opensslconf.h under the multiarch triplet, not under
-  # /usr/include/openssl - without this sign-file dies on opensslconf.h.
-  mkdir -p "$SYSR/usr/include/openssl"
+# The exec toolchain points at AOSP's glibc2.17 sysroot. Host tools that need
+# openssl (scripts/sign-file, extract-cert) then fail twice:
+#   - opensslconf.h lives under /usr/include/<triplet>/openssl on Ubuntu
+#   - host libssl.so.3 wants GLIBC_2.34, which a 2.17 sysroot cannot provide
+# Host tools are x86_64-only and never shipped, so the sysroot is made
+# host-native: host headers, host libc/crt/libgcc, host openssl. The target
+# (aarch64) toolchain uses a different sysroot and is untouched.
+make_host_native_sysroot() {
+  local sysr="$1"
+  mkdir -p "$sysr/usr/include/openssl" "$sysr/usr/lib"
+  [ -d /usr/include/openssl ] && cp -a /usr/include/openssl/. "$sysr/usr/include/openssl/" 2>/dev/null
   for d in /usr/include/*-linux-gnu/openssl; do
-    [ -d "$d" ] && { cp -a "$d/." "$SYSR/usr/include/openssl/" 2>/dev/null || true; }
+    [ -d "$d" ] && cp -a "$d/." "$sysr/usr/include/openssl/" 2>/dev/null
   done
-  log "openssl: multiarch headers merged ($(ls "$SYSR/usr/include/openssl" | wc -l) files)"
-  cp -a /usr/lib/x86_64-linux-gnu/libssl.so* "$SYSR/usr/lib/" 2>/dev/null || true
-  cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so* "$SYSR/usr/lib/" 2>/dev/null || true
-  log "openssl: $(ls -d "$SYSR/usr/include/openssl" 2>/dev/null) + libs -> $SYSR/usr/lib"
+  local f
+  for f in libc.so libc.so.6 libm.so libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 \
+           crt1.o crti.o crtn.o Scrt1.o crtbeginS.o crtendS.o libc_nonshared.a libc.a; do
+    cp -a "/usr/lib/x86_64-linux-gnu/$f" "$sysr/usr/lib/" 2>/dev/null || true
+  done
+  cp -a /usr/lib/x86_64-linux-gnu/libssl.so*    "$sysr/usr/lib/" 2>/dev/null || true
+  cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so* "$sysr/usr/lib/" 2>/dev/null || true
+  for f in libgcc.a libgcc_s.so.1 crtbeginS.o crtendS.o; do
+    for g in /usr/lib/gcc/x86_64-linux-gnu/*/$f; do
+      [ -e "$g" ] && cp -a "$g" "$sysr/usr/lib/" 2>/dev/null
+    done
+  done
+}
+if [ -d "$SYSR" ]; then
+  make_host_native_sysroot "$SYSR"
+  log "sysroot: host-native ($(ls "$SYSR/usr/lib" 2>/dev/null | wc -l) libs, $(ls "$SYSR/usr/include/openssl" 2>/dev/null | wc -l) openssl headers)"
 else
-  log "WARN openssl dev headers missing on host; scripts/sign-file will fail"
+  log "WARN $SYSR missing; host tools will be built against the 2.17 sysroot and may fail"
 fi
 
 # tools/bpf/resolve_btfids shells out to python3 through Bazel's hermetic-tools
