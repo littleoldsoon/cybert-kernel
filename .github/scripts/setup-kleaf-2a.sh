@@ -279,6 +279,31 @@ fetch_archive "platform/prebuilts/build-tools" "android14-release" \
   "linux-x86" prebuilts/build-tools/linux-x86
 fetch_archive "platform/prebuilts/build-tools" "android14-release" \
   "path/linux-x86" prebuilts/build-tools/path/linux-x86
+# --- host toolchain bits that only surface when actually compiling ----------
+# scripts/sign-file is built because CONFIG_MODULE_SIG=y, and that must stay on:
+# it changes `struct module` layout, so flipping it would change the
+# module_layout CRC and every vendor .ko would refuse to load. Instead give the
+# host compiler the openssl headers/libs it wants.
+SYSR=build/kernel/build-tools/sysroot
+if [ -d /usr/include/openssl ] && [ -d "$SYSR" ]; then
+  mkdir -p "$SYSR/usr/include" "$SYSR/usr/lib"
+  cp -a /usr/include/openssl "$SYSR/usr/include/" 2>/dev/null || true
+  cp -a /usr/lib/x86_64-linux-gnu/libssl.so* "$SYSR/usr/lib/" 2>/dev/null || true
+  cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so* "$SYSR/usr/lib/" 2>/dev/null || true
+  log "openssl: host headers/libs copied into $SYSR (sign-file)"
+else
+  log "WARN openssl dev headers not found on host; scripts/sign-file will fail"
+fi
+
+# tools/bpf/resolve_btfids shells out to python3; a stub or dangling link there
+# aborts the whole build, so pin it to the real prebuilt interpreter.
+if [ -x prebuilts/build-tools/linux-x86/bin/py3-cmd ]; then
+  mkdir -p prebuilts/build-tools/path/linux-x86
+  ln -sf ../../linux-x86/bin/py3-cmd prebuilts/build-tools/path/linux-x86/python3
+  ln -sf ../../linux-x86/bin/py3-cmd prebuilts/build-tools/path/linux-x86/python
+  log "python3: $(prebuilts/build-tools/path/linux-x86/python3 -V 2>&1 | head -1)"
+fi
+
 # bison/flex data (m4sugar, skeletons). build/kernel/build-tools/path/linux-x86/bison
 # exports BISON_PKGDATADIR=prebuilts/build-tools/common/bison, so without this
 # tarball every `make defconfig` dies with "m4sugar/m4sugar.m4: cannot open".
