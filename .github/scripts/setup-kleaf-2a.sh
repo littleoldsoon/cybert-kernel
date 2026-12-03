@@ -462,6 +462,24 @@ else
   log "WARN $CLANG_KLEAF_BUILD missing; host tools keep the 2.17 sysroot"
 fi
 
+# GNU coreutils for the kernel's own targets. hermetic-tools puts build-tools/
+# path ahead in PATH, and there cpio/tar are toybox applets:
+#   cpio: Unknown option 'L'   <- kernel/kheaders_data.tar.xz needs GNU cpio
+# Point them at the real system tools (apt installs cpio/tar/xz-utils).
+for tool in cpio tar xz gzip; do
+  if [ -x "/usr/bin/$tool" ]; then
+    for base in build/kernel/build-tools/path/linux-x86 prebuilts/build-tools/path/linux-x86; do
+      mkdir -p "$base"
+      rm -rf "$base/$tool"
+      printf '#!/bin/sh\nexec /usr/bin/%s "$@"\n' "$tool" > "$base/$tool"
+      chmod +x "$base/$tool"
+    done
+  else
+    log "WARN /usr/bin/$tool missing; kernel targets that use it may break"
+  fi
+done
+log "gnu tools: cpio=$(build/kernel/build-tools/path/linux-x86/cpio --version 2>&1 | head -1)"
+
 # tools/bpf/resolve_btfids shells out to python3 through Bazel's hermetic-tools
 # tree. A relative symlink there dangles inside the sandbox (the target is not a
 # declared input), so use a wrapper with an absolute interpreter path: system
