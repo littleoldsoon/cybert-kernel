@@ -420,52 +420,42 @@ fi
 # it changes `struct module` layout, so flipping it would change the
 # module_layout CRC and every vendor .ko would refuse to load. So give the host
 # compiler the openssl headers/libs it wants instead.
-SYSR=build/kernel/build-tools/sysroot
-# The exec toolchain points at AOSP's glibc2.17 sysroot. Host tools that need
-# openssl (scripts/sign-file, extract-cert) then fail twice:
-#   - opensslconf.h lives under /usr/include/<triplet>/openssl on Ubuntu
-#   - host libssl.so.3 wants GLIBC_2.34, which a 2.17 sysroot cannot provide
-# Host tools are x86_64-only and never shipped, so the sysroot is made
-# host-native: host headers, host libc/crt/libgcc, host openssl. The target
-# (aarch64) toolchain uses a different sysroot and is untouched.
-make_host_native_sysroot() {
-  local sysr="$1"
-  mkdir -p "$sysr/usr/include/openssl" "$sysr/usr/lib"
-  [ -d /usr/include/openssl ] && cp -a /usr/include/openssl/. "$sysr/usr/include/openssl/" 2>/dev/null
-  for d in /usr/include/*-linux-gnu/openssl; do
-    [ -d "$d" ] && cp -a "$d/." "$sysr/usr/include/openssl/" 2>/dev/null
-  done
-  local f
-  # NB: /usr/lib/.../libc.so and libm.so are *linker scripts* pointing at
-  # absolute /lib/x86_64-linux-gnu/... - useless inside the sandbox and actively
-  # harmful (ld.lld: "cannot find /lib/x86_64-linux-gnu/libc.so.6 inside ...").
-  # Copy the real objects and provide our own relative symlinks instead.
-  for f in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 \
-           crt1.o crti.o crtn.o Scrt1.o crtbeginS.o crtendS.o libc_nonshared.a libc.a; do
-    cp -a "/usr/lib/x86_64-linux-gnu/$f" "$sysr/usr/lib/" 2>/dev/null || true
-  done
-  ln -sf libc.so.6 "$sysr/usr/lib/libc.so" 2>/dev/null || true
-  ln -sf libm.so.6 "$sysr/usr/lib/libm.so" 2>/dev/null || true
-  cp -a /usr/lib/x86_64-linux-gnu/libssl.so*    "$sysr/usr/lib/" 2>/dev/null || true
-  cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so* "$sysr/usr/lib/" 2>/dev/null || true
-  for f in libgcc.a libgcc_s.so.1 crtbeginS.o crtendS.o; do
-    for g in /usr/lib/gcc/x86_64-linux-gnu/*/$f; do
-      [ -e "$g" ] && cp -a "$g" "$sysr/usr/lib/" 2>/dev/null
-    done
-  done
-  # -lgcc_s / -lssl / -lcrypto need the unversioned dev symlinks, which only
-  # exist when the -dev packages are installed.
-  [ -e "$sysr/usr/lib/libgcc_s.so" ]  || ln -sf libgcc_s.so.1  "$sysr/usr/lib/libgcc_s.so"  2>/dev/null || true
-  [ -e "$sysr/usr/lib/libssl.so" ]    || ln -sf libssl.so.3    "$sysr/usr/lib/libssl.so"    2>/dev/null || true
-  [ -e "$sysr/usr/lib/libcrypto.so" ] || ln -sf libcrypto.so.3 "$sysr/usr/lib/libcrypto.so" 2>/dev/null || true
-  # absolute interpreter paths in scripts would dangle; keep them relative-safe
-  rm -f "$sysr/usr/lib/libc.so.script" 2>/dev/null || true
-}
-if [ -d "$SYSR" ]; then
-  make_host_native_sysroot "$SYSR"
-  log "sysroot: host-native ($(ls "$SYSR/usr/lib" 2>/dev/null | wc -l) libs, $(ls "$SYSR/usr/include/openssl" 2>/dev/null | wc -l) openssl headers)"
+# --- host toolchain: drop the AOSP 2.17 sysroot -----------------------------
+# Every host tool (sign-file, extract-cert, resolve_btfids, the config helpers)
+# is linked by the x86_64 exec toolchain, which AOSP hardwires to
+#   sysroot_label = "//build/kernel:sysroot"
+#   sysroot_path  = "build/kernel/build-tools/sysroot"   # glibc 2.17
+# Host libraries from the runner (openssl, libgcc) need GLIBC_2.34, so linking
+# against 2.17 can never work; patching the sysroot piecemeal produced a long
+# tail (libc.so is a linker script, -lgcc_s, atexit@GLIBC, ...).
+# Host tools never ship in the product, so the right fix is to let them link
+# against the runner itself: sysroot = None.
+CLANG_KLEAF_BUILD=prebuilts/clang/host/linux-x86/kleaf/BUILD.bazel
+if [ -f "$CLANG_KLEAF_BUILD" ]; then
+  python3 - "$CLANG_KLEAF_BUILD" <<'HOSTTC'
+import sys
+p = sys.argv[1]
+src = open(p, encoding="utf-8").read()
+old = """    sysroot_label = "//build/kernel:sysroot",
+    sysroot_path = "build/kernel/build-tools/sysroot",
+    target_cpu = "x86_64",
+    target_os = "linux","""
+new = """    # patched by cybert probe: host tools link against the runner's glibc.
+    # Host tools are build-time only and never shipped, so hermeticity here buys
+    # nothing while a 2.17 sysroot cannot satisfy GLIBC_2.34 from host libs.
+    sysroot_label = None,
+    sysroot_path = None,
+    target_cpu = "x86_64",
+    target_os = "linux","""
+if old in src:
+    open(p, "w", encoding="utf-8").write(src.replace(old, new, 1))
+    print("patched")
+else:
+    print("already-patched-or-missing")
+HOSTTC
+  log "host toolchain: sysroot disabled for x86_64 exec ($(grep -c 'sysroot_label = None' "$CLANG_KLEAF_BUILD"))"
 else
-  log "WARN $SYSR missing; host tools will be built against the 2.17 sysroot and may fail"
+  log "WARN $CLANG_KLEAF_BUILD missing; host tools keep the 2.17 sysroot"
 fi
 
 # tools/bpf/resolve_btfids shells out to python3 through Bazel's hermetic-tools
@@ -810,13 +800,12 @@ host_tools_check() {
   log "host-check: python3, openssl (headers+link), pahole"
   printf '%s\n' "#include <openssl/opensslv.h>" "int main(void){return 0;}" > "$src"
   if [ -x "$hostcc" ]; then
-    if "$hostcc" --sysroot="$sysr" "$src" -o "$bin" -lssl -lcrypto >/dev/null 2>&1; then
-      log "host-check: openssl PASS"
+    # No --sysroot: the exec toolchain is patched to link against the runner.
+    if "$hostcc" "$src" -o "$bin" -lssl -lcrypto >/dev/null 2>&1; then
+      log "host-check: openssl PASS (host link, no sysroot)"
     else
-      log "host-check: openssl FAIL ($("$hostcc" --sysroot="$sysr" "$src" -o "$bin" -lssl -lcrypto 2>&1 | head -3 | tr '\n' ' '))"
+      log "host-check: openssl FAIL ($("$hostcc" "$src" -o "$bin" -lssl -lcrypto 2>&1 | head -3 | tr '\n' ' '))"
     fi
-  else
-    log "host-check: openssl SKIP (no host clang)"
   fi
   local py
   py="$("$WS/prebuilts/build-tools/path/linux-x86/python3" -V 2>&1 | head -1)"
