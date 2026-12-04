@@ -525,11 +525,14 @@ py_runtime_pair, which public A16 bazel_common_rules does not publish."""
 
 def _impl(ctx):
     interp = ctx.file.interpreter
-    return [PyRuntimeInfo(
+    rt = PyRuntimeInfo(
         python_version = "PY3",
         interpreter = interp,
         files = depset([interp]),
-    )]
+    )
+    # The toolchain target must provide ToolchainInfo, not PyRuntimeInfo:
+    # consumers read ctx.toolchains[...].py3_runtime.
+    return [platform_common.ToolchainInfo(py3_runtime = rt)]
 
 py_runtime_shim = rule(
     implementation = _impl,
@@ -541,7 +544,6 @@ py_runtime_shim = rule(
             cfg = "exec",
         ),
     },
-    provides = [PyRuntimeInfo],
 )
 SHIMEOF
 
