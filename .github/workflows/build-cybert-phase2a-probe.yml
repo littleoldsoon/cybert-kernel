@@ -216,7 +216,14 @@ jobs:
           # to answer this, so ask it here and ship the answer in the artifact.
           TREE=/mnt/build/kleaf-ws/kernel-6.1
           OUT=/mnt/build/derive/forced.log
-          SYMS="ARCH_MEDIATEK CFG80211 TEE ARM_DSU_PMU ZRAM_WRITEBACK MTK_EMI MTK_DRAMC MTK_MC"
+          # Target list is computed, not hardcoded: symbols the overlay asked to
+          # turn off that are still on. A hardcoded list missed MTK_APUSYS_VPU /
+          # MTK_MDPM / TRUSTY_INTERRUPT_FIQ_ONLY last round.
+          FRAG=/mnt/build/kleaf-ws/kernel_device_modules-6.1/kernel/configs/moto
+          CFG="$(find -L /mnt/build/kleaf-ws/bazel-bin -name '.config' 2>/dev/null | head -1 || true)"
+          SYMS="$(python3 "$GITHUB_WORKSPACE/.github/scripts/still_on.py" "$FRAG" "$CFG" 12)"
+          [ -n "$SYMS" ] || SYMS="ARCH_MEDIATEK"
+          echo "still-on after overlay: $SYMS"
           : > "$OUT"
           [ -d "$TREE" ] || { echo "no kernel tree at $TREE" > "$OUT"; cat "$OUT"; exit 0; }
           for sym in $SYMS; do
@@ -253,6 +260,13 @@ jobs:
             "$GITHUB_WORKSPACE/.github/scripts/PROBE_REVISION" ; do
             if [ -f "$f" ]; then cp -f "$f" "$OUT/$(basename "$f")"; fi
           done
+          # The build products themselves: without these the artifact only
+          # proves "bazel said ok", which is not evidence about the kernel.
+          for pat in Image.lz4 Image.gz System.map Module.symvers; do
+            f="$(find -L /mnt/build/kleaf-ws/bazel-bin -name "$pat" 2>/dev/null | head -1)"
+            [ -n "$f" ] && cp -f "$f" "$OUT/$pat" 2>/dev/null || true
+          done
+          ls -la "$OUT" | head -20
           # bazel-bin is a symlink: without -L find refuses to descend and the
           # .config silently never reaches the artifact (this happened in rev17).
           find -L /mnt/build/kleaf-ws/bazel-bin \( -name '.config' -o -name 'build.config' \) 2>/dev/null \
