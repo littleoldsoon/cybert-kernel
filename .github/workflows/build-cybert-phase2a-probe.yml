@@ -262,7 +262,10 @@ jobs:
           done
           # The build products themselves: without these the artifact only
           # proves "bazel said ok", which is not evidence about the kernel.
-          for pat in Image.lz4 Image.gz System.map Module.symvers; do
+          # Module.symvers is empty on an images-only build: kbuild only writes it after
+          # modules. vmlinux.symvers (CONFIG_MODVERSIONS) is produced by the
+          # vmlinux link itself, so that is the file the KMI gate needs.
+          for pat in Image.lz4 Image.gz System.map Module.symvers vmlinux.symvers; do
             f="$(find -L /mnt/build/kleaf-ws/bazel-bin -name "$pat" 2>/dev/null | head -1)"
             [ -n "$f" ] && cp -f "$f" "$OUT/$pat" 2>/dev/null || true
           done
