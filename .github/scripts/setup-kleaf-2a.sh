@@ -466,7 +466,10 @@ fi
 # path ahead in PATH, and there cpio/tar are toybox applets:
 #   cpio: Unknown option 'L'   <- kernel/kheaders_data.tar.xz needs GNU cpio
 # Point them at the real system tools (apt installs cpio/tar/xz-utils).
-for tool in cpio tar xz gzip; do
+# NB: only cpio. Kleaf's hermetic_tools *requires* tar to be toybox:
+#   hermetic_tools.bzl: "Expects toybox for tar" -> exit 1
+# so replacing tar with GNU tar breaks the HermeticToolsTar action itself.
+for tool in cpio; do
   if [ -x "/usr/bin/$tool" ]; then
     for base in build/kernel/build-tools/path/linux-x86 prebuilts/build-tools/path/linux-x86; do
       mkdir -p "$base"
@@ -510,9 +513,37 @@ fi
 mkdir -p prebuilts/build-tools/linux-x86/bin
 cat > prebuilts/build-tools/linux-x86/bin/py3-cmd <<'PYEOF'
 #!/bin/sh
-exec python3 "$@"
+# absolute path: this file becomes the py3_runtime interpreter, and inside the
+# Bazel sandbox PATH does not contain /usr/bin
+exec /usr/bin/python3 "$@"
 PYEOF
 chmod +x prebuilts/build-tools/linux-x86/bin/py3-cmd
+
+cat > prebuilts/build-tools/py_runtime_shim.bzl <<'SHIMEOF'
+"""Minimal PyRuntimeInfo provider: a stand-in for @rules_python's
+py_runtime_pair, which public A16 bazel_common_rules does not publish."""
+
+def _impl(ctx):
+    interp = ctx.file.interpreter
+    return [PyRuntimeInfo(
+        python_version = "PY3",
+        interpreter = interp,
+        files = depset([interp]),
+    )]
+
+py_runtime_shim = rule(
+    implementation = _impl,
+    attrs = {
+        "interpreter": attr.label(
+            allow_single_file = True,
+            mandatory = True,
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    provides = [PyRuntimeInfo],
+)
+SHIMEOF
 
 cat > prebuilts/build-tools/BUILD.bazel <<'BUILDEOF'
 package(default_visibility = ["//visibility:public"])
@@ -527,17 +558,30 @@ filegroup(
     srcs = glob(["linux_musl-x86/**"], allow_empty = True),
 )
 
-# NOTE: py_runtime_pair lives in @rules_python, which public A16
-# bazel_common_rules does not publish. --nobuild does not execute Python
-# actions, so omit the Python toolchain entirely and skip its registration
-# below.
+# py_runtime_pair lives in @rules_python (not published by public A16 rules),
+# so a tiny local rule returns PyRuntimeInfo directly. Without a registered
+# python toolchain, Bazel falls back to the autodetecting one whose
+# interpreter is the relative string "python3", which cannot be a sandbox
+# input - that is what made tools/bpf/resolve_btfids fail.
+load(":py_runtime_shim.bzl", "py_runtime_shim")
+
+py_runtime_shim(
+    name = "py3_runtime",
+    interpreter = "linux-x86/bin/py3-cmd",
+)
+
+toolchain(
+    name = "py_toolchain",
+    toolchain = ":py3_runtime",
+    toolchain_type = "@bazel_tools//tools/python:toolchain_type",
+)
 BUILDEOF
 
-# Skip py_toolchain registration: package does not define it, and --nobuild
-# does not need a Python toolchain.
-if grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
-  sed -i 's|^[[:space:]]*"//prebuilts/build-tools:py_toolchain",|        # removed by 2A probe|' \
-    build/kernel/kleaf/workspace.bzl
+# py_toolchain is registered now: prebuilts/build-tools defines it above and
+# the build stage DOES execute Python actions (resolve_btfids). Commenting the
+# registration out was an l0-era --nobuild shortcut whose bill arrived at l2.
+if ! grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
+  log "WARN workspace.bzl no longer registers //prebuilts/build-tools:py_toolchain"
 fi
 
 test -f prebuilts/build-tools/BUILD.bazel || {
@@ -895,11 +939,7 @@ PROBE_LEVEL="${PROBE_LEVEL:-l0}"
 BAZEL_FLAGS=(--config=android_arm64 --platforms=//build/kernel/kleaf/impl:android_arm64
              --verbose_failures --keep_going
              --jobs="${BAZEL_JOBS:-$(nproc)}"
-             # TEMPORARY probe deviation: tools/bpf/resolve_btfids needs a python3
-             # that Kleaf's hermetic-tools cannot resolve inside the sandbox.
-             # BTF is debug info only - no boot or KMI dependency - so turn it off
-             # to get Image.lz4 out, then revisit (推进计划.md rev33).
-             --btf_debug_info=disable)
+             )
 [[ -n "${KLEAF_MAKE_JOBS:-}" ]] && BAZEL_FLAGS+=("--//build/kernel/kleaf:make_jobs=$KLEAF_MAKE_JOBS")
 
 run_bazel() {  # run_bazel <level> <logfile> [bazel build args...]
@@ -909,7 +949,11 @@ run_bazel() {  # run_bazel <level> <logfile> [bazel build args...]
   ./tools/bazel build "${BAZEL_FLAGS[@]}" "$@" > "$WS/$logfile" 2>&1
   local rc=$?
   set -e
-  tail -160 "$WS/$logfile" || true
+  # --keep_going means many actions can fail; the tail alone only shows the
+  # last one. Print every error line first, then the tail for context.
+  grep -nE "error:|ERROR:|fatal error|Error [0-9]+" "$WS/$logfile" | head -80 || true
+  echo "---- tail ----"
+  tail -120 "$WS/$logfile" || true
   log "level=${level} exit=$rc (log: $logfile)"
   return "$rc"
 }
