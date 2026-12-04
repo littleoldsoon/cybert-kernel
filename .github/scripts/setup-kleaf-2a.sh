@@ -583,6 +583,38 @@ toolchain(
 )
 BUILDEOF
 
+# The kernel build itself succeeds; what aborts it is Kleaf's post-make check
+# "modules are built but not copied: add them to module_outs" - 203 modules
+# (zram, tipc, usb-net, bluetooth...). We never ship or rebuild vendor modules
+# (project decision), so instead of declaring 203 module_outs we override
+# make_goals with just the images. kernel_build.bzl:188 documents that
+# make_goals overrides MAKE_GOALS from build config.
+MGK=build/bazel_mgk_rules/mgk.bzl
+if [ -f "$MGK" ] && ! grep -q 'cybert probe: images only' "$MGK"; then
+  python3 - "$MGK" <<'MGKPY'
+import re, sys
+path = sys.argv[1]
+lines = open(path, encoding="utf-8").read().splitlines(True)
+out, hits = [], 0
+for i, line in enumerate(lines):
+    out.append(line)
+    m = re.match(r"^(\s+)module_outs\s*=\s*.*,\s*$", line)
+    if not m:
+        continue
+    nxt = lines[i + 1] if i + 1 < len(lines) else ""
+    if "cybert probe: images only" in nxt:
+        continue
+    ind = m.group(1)
+    out.append("%s# cybert probe: images only (no vendor modules rebuilt)\n" % ind)
+    out.append('%smake_goals = ["Image.lz4", "Image.gz"],\n' % ind)
+    hits += 1
+open(path, "w", encoding="utf-8").writelines(out)
+print("mgk.bzl: make_goals injected into %d kernel_build calls" % hits)
+MGKPY
+else
+  echo "mgk.bzl: make_goals patch already applied or file missing"
+fi
+
 # py_toolchain is registered now: prebuilts/build-tools defines it above and
 # the build stage DOES execute Python actions (resolve_btfids). Commenting the
 # registration out was an l0-era --nobuild shortcut whose bill arrived at l2.
