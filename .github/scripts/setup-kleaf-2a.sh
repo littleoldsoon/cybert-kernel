@@ -532,7 +532,11 @@ def _impl(ctx):
     )
     # The toolchain target must provide ToolchainInfo, not PyRuntimeInfo:
     # consumers read ctx.toolchains[...].py3_runtime.
-    return [platform_common.ToolchainInfo(py3_runtime = rt)]
+    # Bazel's built-in py_binary/py_test require BOTH fields to exist on the
+    # ToolchainInfo; py2_runtime may be None (same as py_runtime_pair when py2
+    # is not configured). Omitting the field fails analysis with
+    # "field 'py2_runtime' is missing".
+    return [platform_common.ToolchainInfo(py3_runtime = rt, py2_runtime = None)]
 
 py_runtime_shim = rule(
     implementation = _impl,
