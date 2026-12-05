@@ -401,8 +401,6 @@ audit_tool_trees() {
   log "deviation check: tool trees clean ($mine files written by us, tar=toybox)"
 }
 audit_tool_trees
-udit_tool_trees
-audit_tool_trees
 
 cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
 package(default_visibility = ["//visibility:public"])
