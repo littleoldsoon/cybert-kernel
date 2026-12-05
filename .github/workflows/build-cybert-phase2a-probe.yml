@@ -155,6 +155,18 @@ jobs:
           if [ "${SCRIPT_READS_REV:-0}" -lt 1 ]; then
             echo "::warning::setup-kleaf-2a.sh does not read PROBE_REVISION — this checkout predates the single-source-of-truth fix"
           fi
+          # Content identity beats the hand-typed revision. These hashes are the
+          # bytes that will run; FILE_HASHES (if committed) lets a stale push be
+          # spotted without trusting any label.
+          ( cd "$GITHUB_WORKSPACE" && sha256sum .github/scripts/setup-kleaf-2a.sh \
+              .github/overlays/moto.config 2>/dev/null ) || true
+          if [ -f "$GITHUB_WORKSPACE/.github/scripts/FILE_HASHES" ]; then
+            ( cd "$GITHUB_WORKSPACE" && sha256sum -c .github/scripts/FILE_HASHES --quiet 2>/dev/null ) \
+              && echo "content: matches FILE_HASHES" \
+              || echo "::warning::checkout differs from .github/scripts/FILE_HASHES (stale files?)"
+          else
+            echo "::warning::no .github/scripts/FILE_HASHES in checkout"
+          fi
           echo "revision: ${ACTUAL:-<missing>}"
           # hard requirement: the marker must be produced by the run, so grep the script for the log line
           grep -q 'PROBE_MARKER' "$GITHUB_WORKSPACE/.github/scripts/setup-kleaf-2a.sh" || {
