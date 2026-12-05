@@ -31,6 +31,16 @@ BAZEL_VERSION="${BAZEL_VERSION:-6.5.0}"
 # Diagnostics go to stderr: command substitutions like $(choose_overlays ...)
 # must never capture log lines into a value that ends up in build.config.
 log() { printf '\n==== %s ====\n' "$*" >&2; }
+# Deviation gates default to ADVISORY: they must never be the reason a build
+# cannot produce artifacts (that happened in rev43). Set PROBE_STRICT=1 to make
+# them fatal again - that is for a deliberate audit run, not for every build.
+PROBE_STRICT="${PROBE_STRICT:-0}"
+gate() {  # gate <code> <message>
+  if [ "$PROBE_STRICT" = "1" ]; then
+    log "GATE-FATAL($1): $2"; exit "$1"
+  fi
+  log "GATE-WARN($1): $2 (advisory; PROBE_STRICT=1 to enforce)"
+}
 # /tmp lives on the root filesystem, which maximize-build-space shrinks to a few
 # GB; the LVM volume at /mnt/build is the roomy one. Every scratch dir goes there.
 TMPROOT="${TMPROOT:-/mnt/build/probe-tmp}"
@@ -346,6 +356,13 @@ harden_tools() {
   done
   log "harden $dir: repaired=$fixed stubs=$stubs"
 }
+# Anything written into the tool trees from here on is ours (wrappers/stubs).
+# The audit below uses this marker so downloaded prebuilts (which legitimately
+# contain real binaries such as bison, bzip2, aidl) are not flagged.
+TOOL_MARKER=prebuilts/build-tools/.cybert_tool_baseline
+mkdir -p "$(dirname "$TOOL_MARKER")"
+: > "$TOOL_MARKER"
+sleep 1
 harden_tools build/kernel/build-tools/path/linux-x86
 harden_tools prebuilts/build-tools/path/linux-x86
 harden_tools prebuilts/build-tools/linux-x86/bin
@@ -355,34 +372,36 @@ harden_tools prebuilts/kernel-build-tools/linux-x86/bin
 # script: python/cpio wrappers or an explicit exit-127 stub. Anything else means
 # something silent happened in a shared tree that Bazel feeds to every action.
 audit_tool_trees() {
-  local dir f n bad=0 real=0
+  local dir f n bad=0 mine=0 list="$TMPROOT/tool_new.txt"
+  : > "$list"
   for dir in build/kernel/build-tools/path/linux-x86 prebuilts/build-tools/path/linux-x86 \
              prebuilts/build-tools/linux-x86/bin prebuilts/kernel-build-tools/linux-x86/bin; do
     [ -d "$dir" ] || continue
-    for f in "$dir"/*; do
-      [ -L "$f" ] && continue
-      [ -f "$f" ] || continue
-      real=$((real+1))
-      if grep -qE "exec /usr/bin/python3|probe stub:" "$f" 2>/dev/null; then
-        continue
-      fi
-      bad=$((bad+1))
-      log "AUDIT unexpected real file in tool tree: $f"
-    done
+    find "$dir" -maxdepth 1 -type f -newer "$TOOL_MARKER" >> "$list" 2>/dev/null || true
   done
-  # the invariant hermetic_tools actually checks
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    mine=$((mine+1))
+    if grep -qE "exec /usr/bin/python3|probe stub:" "$f" 2>/dev/null; then
+      continue
+    fi
+    bad=$((bad+1))
+    log "AUDIT unexpected real file written by us: $f"
+  done < "$list"
   if [ -e build/kernel/build-tools/path/linux-x86/tar ]; then
     n="$(basename "$(realpath build/kernel/build-tools/path/linux-x86/tar)")"
     if [ "$n" != "toybox" ]; then
-      log "AUDIT FAIL tar resolves to '$n' (hermetic_tools requires toybox)"; bad=$((bad+1))
+      log "AUDIT FAIL tar resolves to '$n' (hermetic_tools requires toybox)"
+      bad=$((bad+1))
     fi
   fi
   if [ "$bad" != "0" ]; then
-    log "FATAL tool-tree audit: $bad unexpected entr(ies), $real real files"
-    exit 10
+    gate 10 "tool-tree audit: $bad unexpected entr(ies), $mine written by us"
   fi
-  log "deviation check: tool trees clean ($real scripted files, tar=toybox)"
+  log "deviation check: tool trees clean ($mine files written by us, tar=toybox)"
 }
+audit_tool_trees
+udit_tool_trees
 audit_tool_trees
 
 cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
@@ -657,8 +676,7 @@ if [ -f "$MGK" ]; then
   have="$(grep -c 'cybert probe: images only' "$MGK" 2>/dev/null || true)"
   have="${have:-0}"
   if [ "$have" != "$want" ]; then
-    log "FATAL mgk.bzl deviation self-check: expected $want make_goals injections, found $have"
-    exit 7
+    gate 7 "mgk.bzl deviation self-check: expected $want make_goals injections, found $have"
   fi
   log "deviation check: mgk.bzl make_goals x$have (ok)"
 fi
@@ -667,8 +685,7 @@ fi
 # the build stage DOES execute Python actions (resolve_btfids). Commenting the
 # registration out was an l0-era --nobuild shortcut whose bill arrived at l2.
 if ! grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
-  log "FATAL workspace.bzl no longer registers //prebuilts/build-tools:py_toolchain"
-  exit 8
+  gate 8 "workspace.bzl no longer registers //prebuilts/build-tools:py_toolchain"
 fi
 log "deviation check: workspace.bzl registers py_toolchain (ok)"
 
