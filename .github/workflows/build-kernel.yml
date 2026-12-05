@@ -1,4 +1,9 @@
-name: build-cybert-kernel
+# Derived from the CI run that actually booted (it reached the haptic self-test)
+# with exactly one class of change removed: the fs/f2fs source sync from v6.6.
+# That sync rewrote the on-disk layout (NIDS_PER_BLOCK 1018) and is what damaged
+# /data. Everything else - tag, clang, gki_defconfig edits, thin LTO - is kept
+# identical to the known-good build so that "does it boot" stays answerable.
+name: build-cybert-kernel (GKI, no f2fs sync)
 on:
   workflow_dispatch:
 jobs:
@@ -13,171 +18,6 @@ jobs:
         run: |
           git clone --depth 1 --branch MMI-W1VV36H.7-21-5 \
             https://github.com/MotorolaMobilityLLC/kernel-mtk.git ksrc
-
-      - name: Sync f2fs from v6.6
-        run: |
-          cd /tmp
-          rm -rf f2fs66 && mkdir f2fs66 && cd f2fs66
-          git init -q
-          git remote add origin https://github.com/torvalds/linux
-          git sparse-checkout init --cone
-          git sparse-checkout set fs/f2fs include/linux/f2fs_fs.h include/trace/events/f2fs.h
-          git fetch --depth 1 --filter=blob:none origin v6.6
-          git checkout FETCH_HEAD
-          rsync -a --delete fs/f2fs/ "$GITHUB_WORKSPACE/ksrc/fs/f2fs/"
-          cp include/linux/f2fs_fs.h "$GITHUB_WORKSPACE/ksrc/include/linux/f2fs_fs.h"
-          cp include/trace/events/f2fs.h "$GITHUB_WORKSPACE/ksrc/include/trace/events/f2fs.h"
-          if grep -q "sbi->sb->s_mode" "$GITHUB_WORKSPACE/ksrc/fs/f2fs/super.c"; then
-            echo "ERROR: f2fs 6.6 sync did NOT apply"; exit 1
-          fi
-          if ! grep -q "NIDS_PER_BLOCK.*1018" "$GITHUB_WORKSPACE/ksrc/include/linux/f2fs_fs.h"; then
-            echo "ERROR: f2fs_fs.h 6.6 sync did NOT apply"; exit 1
-          fi
-          if ! grep -q "f2fs_queue_reset_zone" "$GITHUB_WORKSPACE/ksrc/include/trace/events/f2fs.h"; then
-            echo "ERROR: f2fs trace header 6.6 sync did NOT apply"; exit 1
-          fi
-
-      - name: Patch f2fs defaults
-        run: |
-          cd ksrc
-          python3 - <<'PY'
-          p='fs/f2fs/super.c'
-          s=open(p).read()
-          a='\tset_opt(sbi, NOHEAP);\n\tset_opt(sbi, MERGE_CHECKPOINT);\n'
-          assert s.count(a)==1, s.count(a)
-          s=s.replace(a, a+'\tset_opt(sbi, GC_MERGE);\n\tset_opt(sbi, AGE_EXTENT_CACHE);\n',1)
-          open(p,'w').write(s)
-          print('f2fs defaults patched')
-          PY
-
-      - name: Patch dyn_fsync
-        run: |
-          cd ksrc
-          python3 - <<'PY'
-          p='fs/sync.c'
-          s=open(p).read()
-          a='int vfs_fsync_range(struct file *file, loff_t start, loff_t end, int datasync)\n{\n\tstruct inode *inode = file->f_mapping->host;\n'
-          assert s.count(a)==1, s.count(a)
-          s=s.replace(a, a+'\tif (!dyn_fsync_enabled)\n\t\treturn 0;\n\n',1)
-          b='/**\n * vfs_fsync_range - helper to sync a range of data & metadata to disk'
-          assert s.count(b)==1, s.count(b)
-          s=s.replace(b,'int dyn_fsync_enabled __read_mostly = 1;\n\n'+b,1)
-          open(p,'w').write(s)
-          p='kernel/sysctl.c'
-          s=open(p).read()
-          c='static struct ctl_table vm_table[] = {'
-          assert s.count(c)==1, s.count(c)
-          s=s.replace(c,'extern int dyn_fsync_enabled;\n\n'+c,1)
-          d='\t\t.extra2\t\t= SYSCTL_TWO_HUNDRED,\n\t},\n#ifdef CONFIG_NUMA\n'
-          assert s.count(d)==1, s.count(d)
-          e=('\t\t.extra2\t\t= SYSCTL_TWO_HUNDRED,\n\t},\n\t{\n'
-             '\t\t.procname\t= "dyn_fsync",\n'
-             '\t\t.data\t\t= &dyn_fsync_enabled,\n'
-             '\t\t.maxlen\t\t= sizeof(int),\n'
-             '\t\t.mode\t\t= 0644,\n'
-             '\t\t.proc_handler\t= proc_dointvec_minmax,\n'
-             '\t\t.extra1\t\t= SYSCTL_ZERO,\n'
-             '\t\t.extra2\t\t= SYSCTL_ONE,\n'
-             '\t},\n#ifdef CONFIG_NUMA\n')
-          s=s.replace(d,e,1)
-          open(p,'w').write(s)
-          print('dyn_fsync patched')
-          PY
-
-      - name: Patch f2fs 6.6 compat
-        run: |
-          cd ksrc
-          python3 - <<'PY'
-          import re, glob
-          # 1) fgf_t
-          p='include/linux/pagemap.h'
-          s=open(p).read()
-          if 'typedef unsigned int fgf_t;' not in s:
-              a='#define FGP_ACCESSED'
-              assert s.count(a)==1, s.count(a)
-              s=s.replace(a,'typedef unsigned int fgf_t;\n\n'+a,1)
-              open(p,'w').write(s)
-          # 2) f2fs.h shims + cp_reason enum
-          p='fs/f2fs/f2fs.h'
-          s=open(p).read()
-          a='#include <linux/fsverity.h>'
-          assert s.count(a)==1, s.count(a)
-          shim=('\n/* ---- 6.6 f2fs on 6.1 compat ---- */\n'
-                '#include <linux/fs.h>\n'
-                '#include <linux/mm.h>\n'
-                '#define mnt_idmap user_namespace\n'
-                '#define nop_mnt_idmap init_user_ns\n'
-                '#define file_mnt_idmap(filp) file_mnt_user_ns(filp)\n'
-                '#define vmf_fs_error vmf_error\n'
-                '#define filemap_splice_read generic_file_splice_read\n')
-          s=s.replace(a, a+shim,1)
-          s=s.replace('static inline bool is_dot_dotdot(const u8 *name, size_t len)',
-                      'static inline bool f2fs_is_dot_dotdot_compat(const u8 *name, size_t len)',1)
-          s=s.replace('\tCP_RECOVER_DIR,\n};',
-                      '\tCP_RECOVER_DIR,\n\tCP_XATTR_DIR,\n};',1)
-          open(p,'w').write(s)
-          # 3) super.c blkdev/blk_mode
-          p='fs/f2fs/super.c'
-          s=open(p).read()
-          s=re.sub(r'blkdev_get_by_path\(\s*([^,\n]+),\s*([^,\n]+),\s*([^,\n]+),\s*NULL\s*\)',
-                   r'blkdev_get_by_path(\1, \2, \3)', s)
-          s=re.sub(r'blkdev_put\(\s*([^,\n]+),\s*sbi->sb\s*\)',
-                   r'blkdev_put(\1, FMODE_READ | FMODE_WRITE)', s)
-          s=s.replace('blk_mode_t mode = sb_open_mode(sbi->sb->s_flags);',
-                      'fmode_t mode = sbi->sb->s_mode;',1)
-          open(p,'w').write(s)
-          # 4) all .c: fillattr / get_acl / acl_chmod
-          for p in glob.glob('fs/f2fs/*.c'):
-              s=open(p).read()
-              n=s.replace('generic_fillattr(idmap, request_mask, inode, stat);',
-                          'generic_fillattr(idmap, inode, stat);')
-              n=n.replace('.get_inode_acl', '.get_acl')
-              n=n.replace('posix_acl_chmod(idmap, dentry,', 'posix_acl_chmod(idmap, inode,')
-              n=re.sub(r'freeze_super\(\s*([^,\n]+),\s*FREEZE_HOLDER_[A-Z_]+\)', r'freeze_super(\1)', n)
-              n=re.sub(r'thaw_super\(\s*([^,\n]+),\s*FREEZE_HOLDER_[A-Z_]+\)', r'thaw_super(\1)', n)
-              if n!=s: open(p,'w').write(n)
-          # 5) acl.c set_acl takes inode
-          p='fs/f2fs/acl.c'
-          s=open(p).read()
-          a=('int f2fs_set_acl(struct mnt_idmap *idmap, struct dentry *dentry,\n'
-             '\t\t struct posix_acl *acl, int type)\n'
-             '{\n\tstruct inode *inode = d_inode(dentry);\n')
-          assert s.count(a)==1, s.count(a)
-          s=s.replace(a,
-             ('int f2fs_set_acl(struct mnt_idmap *idmap, struct inode *inode,\n'
-              '\t\t struct posix_acl *acl, int type)\n{\n'),1)
-          open(p,'w').write(s)
-          # 6) acl.h prototype
-          p='fs/f2fs/acl.h'
-          s=open(p).read()
-          a='extern int f2fs_set_acl(struct mnt_idmap *, struct dentry *,'
-          assert s.count(a)==1, s.count(a)
-          s=s.replace(a,'extern int f2fs_set_acl(struct mnt_idmap *, struct inode *,',1)
-          open(p,'w').write(s)
-          # 7) xattr.c 6.1 ACL compat
-          p='fs/f2fs/xattr.c'
-          s=open(p).read()
-          s=s.replace('&nop_posix_acl_access','&posix_acl_access_xattr_handler')
-          s=s.replace('&nop_posix_acl_default','&posix_acl_default_xattr_handler')
-          s=s.replace('if (!xattr_handler_can_list(handler, dentry))',
-                      'if (!handler || (handler->list && !handler->list(dentry)))')
-          a=('const struct xattr_handler *f2fs_xattr_handlers[] = {\n'
-             '\t&f2fs_xattr_user_handler,\n')
-          b=('const struct xattr_handler *f2fs_xattr_handlers[] = {\n'
-             '\t&f2fs_xattr_user_handler,\n'
-             '#ifdef CONFIG_F2FS_FS_POSIX_ACL\n'
-             '\t&posix_acl_access_xattr_handler,\n'
-             '\t&posix_acl_default_xattr_handler,\n'
-             '#endif\n')
-          if s.count(a)==1:
-              s=s.replace(a,b,1)
-          open(p,'w').write(s)
-          # 8) sanity
-          bad=[f for f in ('fs/f2fs/super.c','fs/f2fs/file.c','fs/f2fs/namei.c')
-               if 'f2fs_err(sbi)' in open(f).read()]
-          if bad: raise SystemExit('SUSPECT: '+','.join(bad))
-          print('f2fs 6.6 compat applied')
-          PY
 
       - name: Fetch AOSP clang r487747c
         run: |
@@ -203,18 +43,38 @@ jobs:
           scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_CAKE -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e NET_SCH_INGRESS -e NET_CLS_ACT -e CRYPTO_LZ4HC -d WERROR -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN -d TRIM_UNUSED_KSYMS
           make ARCH=arm64 LLVM=1 O=out olddefconfig
 
-      - name: Dump f2fs context
-        if: always()
-        run: |
-          sed -n '4105,4135p' ksrc/fs/f2fs/super.c
-          grep -n "f2fs_err(sbi)" ksrc/fs/f2fs/super.c || true
-
       - name: Build
         run: |
           export PATH=$PWD/clangrepo/clang-r487747c/bin:$PATH
           cd ksrc
           make ARCH=arm64 LLVM=1 O=out -j$(nproc) Image Image.lz4 modules 2>&1 | tee build.log
           ls -l out/arch/arm64/boot/
+
+      - name: Package AnyKernel3 zip
+        run: |
+          # AK3 rewrites the kernel inside the device's *existing* boot.img, so
+          # header/padding/AVB handling stays in the hands of a tool that already
+          # works on this device - our packer leaves the trust chain.
+          curl -fsSL https://github.com/osm0sis/AnyKernel3/archive/refs/heads/master.tar.gz \
+            | tar -xz
+          mv AnyKernel3-master ak3
+          rm -rf ak3/.git* ak3/README.md
+          cp ksrc/out/arch/arm64/boot/Image ak3/Image
+          {
+            echo '# cybert / motorola edge 60 pro (MT6897), GKI 2.0 kernel-only boot.img'
+            echo 'kernel.string=cybert custom kernel (GKI)'
+            echo 'do.devicecheck=1'
+            echo 'do.modules=0'
+            echo 'do.systemless=0'
+            echo 'do.cleanup=1'
+            echo 'do.cleanuponabort=0'
+            echo 'device.name1=cybert'
+            echo 'BLOCK=/dev/block/bootdevice/by-name/boot'
+            echo 'IS_SLOT_DEVICE=1'
+          } > ak3/anykernel.sh
+          ( cd ak3 && zip -r9 ../cybert-ak3-gki.zip . ) >/dev/null
+          ls -lh cybert-ak3-gki.zip
+          unzip -l cybert-ak3-gki.zip | head -12
 
       - name: Upload
         if: always()
@@ -229,5 +89,6 @@ jobs:
             ksrc/out/include/generated/utsrelease.h
             ksrc/out/Module.symvers
             ksrc/build.log
-            ksrc/fs/f2fs/super.c
-            ksrc/fs/f2fs/f2fs.h
+            ksrc/out/System.map
+            ksrc/out/vmlinux.symvers
+            cybert-ak3-gki.zip
