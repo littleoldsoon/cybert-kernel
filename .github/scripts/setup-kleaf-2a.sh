@@ -351,6 +351,40 @@ harden_tools prebuilts/build-tools/path/linux-x86
 harden_tools prebuilts/build-tools/linux-x86/bin
 harden_tools prebuilts/kernel-build-tools/linux-x86/bin
 
+# Every real (non-symlink) file in the hermetic tool trees was written by this
+# script: python/cpio wrappers or an explicit exit-127 stub. Anything else means
+# something silent happened in a shared tree that Bazel feeds to every action.
+audit_tool_trees() {
+  local dir f n bad=0 real=0
+  for dir in build/kernel/build-tools/path/linux-x86 prebuilts/build-tools/path/linux-x86 \
+             prebuilts/build-tools/linux-x86/bin prebuilts/kernel-build-tools/linux-x86/bin; do
+    [ -d "$dir" ] || continue
+    for f in "$dir"/*; do
+      [ -L "$f" ] && continue
+      [ -f "$f" ] || continue
+      real=$((real+1))
+      if grep -qE "exec /usr/bin/python3|probe stub:" "$f" 2>/dev/null; then
+        continue
+      fi
+      bad=$((bad+1))
+      log "AUDIT unexpected real file in tool tree: $f"
+    done
+  done
+  # the invariant hermetic_tools actually checks
+  if [ -e build/kernel/build-tools/path/linux-x86/tar ]; then
+    n="$(basename "$(realpath build/kernel/build-tools/path/linux-x86/tar)")"
+    if [ "$n" != "toybox" ]; then
+      log "AUDIT FAIL tar resolves to '$n' (hermetic_tools requires toybox)"; bad=$((bad+1))
+    fi
+  fi
+  if [ "$bad" != "0" ]; then
+    log "FATAL tool-tree audit: $bad unexpected entr(ies), $real real files"
+    exit 10
+  fi
+  log "deviation check: tool trees clean ($real scripted files, tar=toybox)"
+}
+audit_tool_trees
+
 cat > prebuilts/kernel-build-tools/BUILD.bazel <<'BUILD'
 package(default_visibility = ["//visibility:public"])
 filegroup(
@@ -615,12 +649,28 @@ else
   echo "mgk.bzl: make_goals patch already applied or file missing"
 fi
 
+# A patch that silently stops matching (upstream moved the code) must be a hard
+# failure, not a log line: "already patched" and "no longer found" are different
+# states and used to share one message.
+if [ -f "$MGK" ]; then
+  want=3
+  have="$(grep -c 'cybert probe: images only' "$MGK" 2>/dev/null || true)"
+  have="${have:-0}"
+  if [ "$have" != "$want" ]; then
+    log "FATAL mgk.bzl deviation self-check: expected $want make_goals injections, found $have"
+    exit 7
+  fi
+  log "deviation check: mgk.bzl make_goals x$have (ok)"
+fi
+
 # py_toolchain is registered now: prebuilts/build-tools defines it above and
 # the build stage DOES execute Python actions (resolve_btfids). Commenting the
 # registration out was an l0-era --nobuild shortcut whose bill arrived at l2.
 if ! grep -q '//prebuilts/build-tools:py_toolchain' build/kernel/kleaf/workspace.bzl; then
-  log "WARN workspace.bzl no longer registers //prebuilts/build-tools:py_toolchain"
+  log "FATAL workspace.bzl no longer registers //prebuilts/build-tools:py_toolchain"
+  exit 8
 fi
+log "deviation check: workspace.bzl registers py_toolchain (ok)"
 
 test -f prebuilts/build-tools/BUILD.bazel || {
   echo "ERROR: failed to create prebuilts/build-tools/BUILD.bazel" >&2
