@@ -52,7 +52,11 @@ free_gb() { df -BG --output=avail "$1" 2>/dev/null | tail -1 | tr -dc '0-9'; }
 PROBE_REV="$(cat "$(dirname "${BASH_SOURCE[0]}")/PROBE_REVISION" 2>/dev/null | tr -d '[:space:]')"
 PROBE_REV="${PROBE_REV:-unknown}"
 log "disk: $(df -h /mnt/build 2>/dev/null | tail -1 | awk '{print $4" free on /mnt/build"}') / $(df -h / 2>/dev/null | tail -1 | awk '{print $4" free on /"}')"
-log "PROBE_MARKER ${PROBE_REV} run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# Identity must come from the bytes that are running, not from a hand-typed
+# string: PROBE_REVISION drifted from the pushed script at least twice, and a
+# marker that can lie is worse than no marker.
+SELF_SHA="$(sha256sum "${BASH_SOURCE[0]}" 2>/dev/null | cut -d' ' -f1)"
+log "PROBE_MARKER ${PROBE_REV} sha256=${SELF_SHA:-unknown} run=${GITHUB_RUN_ID:-local} date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 fetch_aosp() {
   local repo="$1" branch="$2" dest="$3"
