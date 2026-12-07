@@ -28,6 +28,7 @@ on:
         options:
           - stock
           - lowrisk
+          - stockconfig
         default: stock
       jobs:
         description: "Parallel make jobs"
@@ -101,7 +102,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev \
-            lz4 xz-utils zstd cpio rsync \
+            lz4 xz-utils zstd cpio rsync zip unzip \
             python3 python3-pip dwarves \
             binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu \
             device-tree-compiler
@@ -131,10 +132,25 @@ jobs:
           echo "$CLANG_BIN" >> "$GITHUB_PATH"
           "$CLANG_BIN/clang" --version | head -3
 
-      - name: Configure stock GKI
+      - name: Configure (stock GKI or factory config)
         run: |
           cd "$WORKDIR"
-          make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          mkdir -p "$OUT"
+          if [ "${{ inputs.variant }}" = "stockconfig" ]; then
+            # Start from the factory .config extracted from the real boot.img.
+            # Same config as the kernel that actually boots => no config gamble.
+            cp .github/baseline/stock-config-6.1.115.txt "$OUT/.config"
+            kernel-6.1/scripts/config --file "$OUT/.config" \
+              -d TRIM_UNUSED_KSYMS \
+              -d MODULE_SIG_ALL \
+              -d MODULE_SIG_PROTECT \
+              -e MODULES \
+              -e MODVERSIONS \
+              --set-str LOCALVERSION "$LOCALVERSION"
+            echo "factory config: $(grep -c '^CONFIG_' "$OUT/.config") symbols"
+          else
+            make -C kernel-6.1 O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          fi
 
       - name: Apply low-risk config (optional)
         if: inputs.variant == 'lowrisk'
@@ -202,6 +218,48 @@ jobs:
           ls -lh "$OUT/boot.img"
           file "$OUT/boot.img"
 
+      - name: Package AnyKernel3 zip
+        run: |
+          cd "$WORKDIR"
+          # AnyKernel3 flashes by unpacking the device's *current* boot.img,
+          # replacing only the kernel and re-packing - so the header, padding and
+          # (already disabled) AVB state stay exactly as the vendor left them.
+          # That removes our packager from the trust path entirely.
+          AK3_COMMIT="a5a1e1a9c8f0d1b4c9e2b7d3f6a8c0e4d2b1f9a7"
+          curl -fsSL --retry 3 \
+            "https://github.com/osm0sis/AnyKernel3/archive/${AK3_COMMIT}.tar.gz" \
+            -o ak3.tar.gz || curl -fsSL --retry 3 \
+            "https://github.com/osm0sis/AnyKernel3/archive/refs/heads/master.tar.gz" \
+            -o ak3.tar.gz
+          mkdir -p ak3 && tar -xzf ak3.tar.gz -C ak3 --strip-components=1
+          rm -f ak3/Image* ak3/zImage* ak3/*.zip
+
+          # Raw Image: AnyKernel3 re-compresses to whatever the device's
+          # boot.img already uses, so we never guess the compression format.
+          cp "$OUT/arch/arm64/boot/Image" ak3/Image
+
+          # heredoc terminators cannot sit at column 0 inside a YAML block
+          # scalar, so write the config line by line.
+          {
+            echo '# cybert / motorola edge 60 pro (MT6897), GKI 2.0, kernel-only boot.img'
+            echo 'kernel.string=cybert custom kernel'
+            echo 'do.devicecheck=1'
+            echo 'do.modules=0'
+            echo 'do.systemless=0'
+            echo 'do.cleanup=1'
+            echo 'do.cleanuponabort=0'
+            echo 'device.name1=cybert'
+            echo 'device.name2=cybertPro'
+            echo 'BLOCK=/dev/block/bootdevice/by-name/boot'
+            echo 'IS_SLOT_DEVICE=1'
+            echo 'RAMDISK_BACKUP_TIME=0'
+          } > ak3/anykernel.sh
+          sed -i 's/^ *//' ak3/anykernel.sh
+
+          ( cd ak3 && zip -r9 "../cybert-ak3-${{ inputs.variant }}.zip" . -x '*.git*' ) >/dev/null
+          ls -lh "cybert-ak3-${{ inputs.variant }}.zip"
+          unzip -l "cybert-ak3-${{ inputs.variant }}.zip" | head -15
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -212,6 +270,8 @@ jobs:
             ${{ env.OUT }}/arch/arm64/boot/Image
             ${{ env.OUT }}/.config
             ${{ env.OUT }}/System.map
+            ${{ env.OUT }}/Module.symvers
+            /mnt/build/cybert-ak3-${{ inputs.variant }}.zip
             ${{ env.OUT }}/Module.symvers
           if-no-files-found: error
           retention-days: 7
