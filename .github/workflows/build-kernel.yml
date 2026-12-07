@@ -1,63 +1,102 @@
-# Derived from the CI run that actually booted (it reached the haptic self-test)
-# with exactly one class of change removed: the fs/f2fs source sync from v6.6.
-# That sync rewrote the on-disk layout (NIDS_PER_BLOCK 1018) and is what damaged
-# /data. Everything else - tag, clang, gki_defconfig edits, thin LTO - is kept
-# identical to the known-good build so that "does it boot" stays answerable.
-name: build-cybert-kernel (GKI, no f2fs sync)
+name: build-cybert-kernel
 on:
   workflow_dispatch:
-    inputs:
-      clang:
-        description: "AOSP clang dir, e.g. clang-r547379. Empty = newest published on the branch."
-        type: string
-        default: ""
-      lto:
-        description: "LTO mode (thin|none)"
-        type: choice
-        options: [thin, none]
-        default: thin
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 120
     steps:
       - name: Free disk
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
-
       - name: Fetch kernel source (cybert / MT6897, 6.1.115)
         run: |
           git clone --depth 1 --branch MMI-W1VV36H.7-21-5 \
             https://github.com/MotorolaMobilityLLC/kernel-mtk.git ksrc
-
-      - name: Fetch AOSP clang
+      - name: Patch f2fs defaults
         run: |
-          # Do not guess directory names: the branch snapshot only contains the
-          # clang revisions that branch actually published. Fetch blobless, list
-          # the tree, then take the requested revision or the newest available.
+          cd ksrc
+          python3 - <<'PY'
+          p='fs/f2fs/super.c'
+          s=open(p).read()
+          a='\tclear_opt(sbi, DISABLE_CHECKPOINT);\n\tset_opt(sbi, MERGE_CHECKPOINT);\n'
+          assert s.count(a)==1, s.count(a)
+          s=s.replace(a, a+'\tset_opt(sbi, GC_MERGE);\n\tset_opt(sbi, AGE_EXTENT_CACHE);\n',1)
+          open(p,'w').write(s)
+          print('f2fs defaults patched')
+          PY
+      - name: Patch dyn_fsync
+        run: |
+          cd ksrc
+          python3 - <<'PY'
+          p='fs/sync.c'
+          s=open(p).read()
+          a='int vfs_fsync_range(struct file *file, loff_t start, loff_t end, int datasync)\n{\n\tstruct inode *inode = file->f_mapping->host;\n'
+          assert s.count(a)==1
+          s=s.replace(a, a+'\tif (!dyn_fsync_enabled)\n\t\treturn 0;\n\n',1)
+          b='/**\n * vfs_fsync_range - helper to sync a range of data & metadata to disk'
+          assert s.count(b)==1
+          s=s.replace(b,'int dyn_fsync_enabled __read_mostly = 1;\n\n'+b,1)
+          open(p,'w').write(s)
+          p='kernel/sysctl.c'
+          s=open(p).read()
+          c='static struct ctl_table vm_table[] = {'
+          assert s.count(c)==1
+          s=s.replace(c,'extern int dyn_fsync_enabled;\n\n'+c,1)
+          d='\t\t.extra2\t\t= SYSCTL_TWO_HUNDRED,\n\t},\n#ifdef CONFIG_NUMA\n'
+          assert s.count(d)==1
+          e='\t\t.extra2\t\t= SYSCTL_TWO_HUNDRED,\n\t},\n\t{\n\t\t.procname\t= "dyn_fsync",\n\t\t.data\t\t= &dyn_fsync_enabled,\n\t\t.maxlen\t\t= sizeof(int),\n\t\t.mode\t\t= 0644,\n\t\t.proc_handler\t= proc_dointvec_minmax,\n\t\t.extra1\t\t= SYSCTL_ZERO,\n\t\t.extra2\t\t= SYSCTL_ONE,\n\t},\n#ifdef CONFIG_NUMA\n'
+          s=s.replace(d,e,1)
+          open(p,'w').write(s)
+          print('dyn_fsync patched')
+          PY
+      - name: Patch f2fs 6.6 compat
+        run: |
+          cd ksrc
+          python3 - <<'PY'
+          import re
+          # 1) fgf_t (6.6 pagemap API)
+          p='include/linux/pagemap.h'
+          s=open(p).read()
+          if 'typedef unsigned int fgf_t;' not in s:
+              a='#define FGP_ACCESSED'
+              assert s.count(a)==1, s.count(a)
+              s=s.replace(a,'typedef unsigned int fgf_t;\n\n'+a,1)
+              open(p,'w').write(s)
+          # 2) mnt_idmap shims (single-line only) + dotdot rename
+          p='fs/f2fs/f2fs.h'
+          s=open(p).read()
+          a='#include <linux/fsverity.h>'
+          assert s.count(a)==1, s.count(a)
+          shim='\n/* ---- 6.6 f2fs on 6.1 compat ---- */\n#include <linux/fs.h>\n#define mnt_idmap user_namespace\n#define nop_mnt_idmap init_user_ns\n#define file_mnt_idmap(filp) file_mnt_user_ns(filp)\n'
+          s=s.replace(a, a+shim,1)
+          s=s.replace('static inline bool is_dot_dotdot(const u8 *name, size_t len)',
+                      'static inline bool f2fs_is_dot_dotdot_compat(const u8 *name, size_t len)',1)
+          open(p,'w').write(s)
+          # 3) blkdev API call-site rewrite in super.c
+          p='fs/f2fs/super.c'
+          s=open(p).read()
+          s=re.sub(r'blkdev_get_by_path\(([^,]+),\s*([^,]+),\s*([^,]+),\s*[^)]+\)',
+                   r'blkdev_get_by_path(\1, \2, \3)', s, flags=re.S)
+          s=re.sub(r'blkdev_put\(([^,]+),\s*sbi->sb\)',
+                   r'blkdev_put(\1, FMODE_READ | FMODE_WRITE)', s)
+          open(p,'w').write(s)
+          print('f2fs 6.6 compat applied')
+          PY
+      - name: Fetch AOSP clang r547379 (clang 20)
+        run: |
+          # clone --no-checkout then sparse-set: setting cone mode before the
+          # first fetch leaves the tree empty (that is what produced exit 127).
           git clone --depth 1 --filter=blob:none --no-checkout \
             https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 cr
           cd cr
           git sparse-checkout init --cone
-          echo "available clang revisions:"
-          git ls-tree --name-only HEAD | grep -E '^clang-r' | sort -V | tee /tmp/clangs.txt
-          WANT="${{ inputs.clang }}"
-          if [ -z "$WANT" ]; then
-            WANT="$(tail -1 /tmp/clangs.txt)"
-            echo "clang input empty -> newest available: $WANT"
-          fi
-          if ! grep -qx "$WANT" /tmp/clangs.txt; then
-            echo "::error::requested $WANT is not published on this branch. Pick one of the above."
-            exit 1
-          fi
-          git sparse-checkout set "$WANT"
+          git sparse-checkout set clang-r547379
           git checkout
-          echo "CLANG_BIN=$PWD/$WANT/bin" >> "$GITHUB_ENV"
-          echo "CLANG_DIR=$WANT" >> "$GITHUB_ENV"
-          "$PWD/$WANT/bin/clang" --version
+          ./clang-r547379/bin/clang --version
+          echo "CLANG_BIN=$PWD/clang-r547379/bin" >> "$GITHUB_ENV"
 
       - name: Host tools
-        run: sudo apt-get update && sudo apt-get install -y bison flex bc libelf-dev libssl-dev dwarves rsync
-
+        run: sudo apt-get update && sudo apt-get install -y bison flex bc libelf-dev libssl-dev dwarves
       - name: Configure
         run: |
           export PATH="$CLANG_BIN:$PATH"
@@ -65,44 +104,23 @@ jobs:
           make ARCH=arm64 LLVM=1 O=out gki_defconfig
           scripts/config --file out/.config -d LOCALVERSION_AUTO
           scripts/config --file out/.config --set-str LOCALVERSION "-android14-11-g32fd20834ef3-ab13251582"
-          scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_CAKE -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e NET_SCH_INGRESS -e NET_CLS_ACT -e CRYPTO_LZ4HC -d WERROR -d LTO_NONE -d LTO_CLANG_FULL -d LTO_CLANG_THIN ${{ inputs.lto == 'thin' && '-e LTO_CLANG_THIN' || '' }} -d TRIM_UNUSED_KSYMS
+          scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_CAKE -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e NET_SCH_INGRESS -e NET_CLS_ACT -e CRYPTO_LZ4HC -d WERROR -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN -d TRIM_UNUSED_KSYMS -e NTFS3_FS -e NTFS3_LZX_XPRESS -e CIFS -e IP_SET -e IP_SET_MAX -e NETFILTER_XT_SET -e RCU_LAZY -d RCU_LAZY_DEFAULT_OFF
+          scripts/config --file out/.config --set-str DEFAULT_TCP_CONG "bbr"
           make ARCH=arm64 LLVM=1 O=out olddefconfig
-
+      - name: Dump f2fs super.c context
+        if: always()
+        run: |
+          echo "===== lines 4115-4135 ====="
+          sed -n '4115,4135p' ksrc/fs/f2fs/super.c
+          echo "===== bare f2fs_err(sbi) ====="
+          grep -n "f2fs_err(sbi)" ksrc/fs/f2fs/super.c || true
       - name: Build
         run: |
           export PATH="$CLANG_BIN:$PATH"
           cd ksrc
           make ARCH=arm64 LLVM=1 O=out -j$(nproc) Image Image.lz4 modules 2>&1 | tee build.log
           ls -l out/arch/arm64/boot/
-
-      - name: Package AnyKernel3 zip
-        run: |
-          # AK3 rewrites the kernel inside the device's *existing* boot.img, so
-          # header/padding/AVB handling stays in the hands of a tool that already
-          # works on this device - our packer leaves the trust chain.
-          curl -fsSL https://github.com/osm0sis/AnyKernel3/archive/refs/heads/master.tar.gz \
-            | tar -xz
-          mv AnyKernel3-master ak3
-          rm -rf ak3/.git* ak3/README.md
-          cp ksrc/out/arch/arm64/boot/Image ak3/Image
-          {
-            echo '# cybert / motorola edge 60 pro (MT6897), GKI 2.0 kernel-only boot.img'
-            echo 'kernel.string=cybert custom kernel (GKI)'
-            echo 'do.devicecheck=1'
-            echo 'do.modules=0'
-            echo 'do.systemless=0'
-            echo 'do.cleanup=1'
-            echo 'do.cleanuponabort=0'
-            echo 'device.name1=cybert'
-            echo 'BLOCK=/dev/block/bootdevice/by-name/boot'
-            echo 'IS_SLOT_DEVICE=1'
-          } > ak3/anykernel.sh
-          ( cd ak3 && zip -r9 ../cybert-ak3-gki.zip . ) >/dev/null
-          ls -lh cybert-ak3-gki.zip
-          unzip -l cybert-ak3-gki.zip | head -12
-
-      - name: Upload
-        if: always()
+      - name: Package
         uses: actions/upload-artifact@v4
         with:
           name: cybert-kernel-image
@@ -114,6 +132,6 @@ jobs:
             ksrc/out/include/generated/utsrelease.h
             ksrc/out/Module.symvers
             ksrc/build.log
-            ksrc/out/System.map
-            ksrc/out/vmlinux.symvers
-            cybert-ak3-gki.zip
+            ksrc/fs/f2fs/super.c
+            ksrc/fs/f2fs/f2fs.h
+            ksrc/build.log
