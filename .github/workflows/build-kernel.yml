@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       clang:
-        description: "AOSP clang revision (stock uses r487747c = 17.0.2; r547379 = 20.0.0)"
+        description: "AOSP clang dir, e.g. clang-r547379. Empty = newest published on the branch."
         type: string
-        default: "r487747c"
+        default: ""
       lto:
         description: "LTO mode (thin|none)"
         type: choice
@@ -29,23 +29,38 @@ jobs:
           git clone --depth 1 --branch MMI-W1VV36H.7-21-5 \
             https://github.com/MotorolaMobilityLLC/kernel-mtk.git ksrc
 
-      - name: Fetch AOSP clang r487747c
+      - name: Fetch AOSP clang
         run: |
-          mkdir clangrepo && cd clangrepo
-          git init -q
-          git remote add origin https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+          # Do not guess directory names: the branch snapshot only contains the
+          # clang revisions that branch actually published. Fetch blobless, list
+          # the tree, then take the requested revision or the newest available.
+          git clone --depth 1 --filter=blob:none --no-checkout \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 cr
+          cd cr
           git sparse-checkout init --cone
-          git sparse-checkout set clang-${{ inputs.clang }}
-          git fetch --depth 1 --filter=blob:none origin android14-release
-          git checkout FETCH_HEAD
-          ./clang-${{ inputs.clang }}/bin/clang --version
+          echo "available clang revisions:"
+          git ls-tree --name-only HEAD | grep -E '^clang-r' | sort -V | tee /tmp/clangs.txt
+          WANT="${{ inputs.clang }}"
+          if [ -z "$WANT" ]; then
+            WANT="$(tail -1 /tmp/clangs.txt)"
+            echo "clang input empty -> newest available: $WANT"
+          fi
+          if ! grep -qx "$WANT" /tmp/clangs.txt; then
+            echo "::error::requested $WANT is not published on this branch. Pick one of the above."
+            exit 1
+          fi
+          git sparse-checkout set "$WANT"
+          git checkout
+          echo "CLANG_BIN=$PWD/$WANT/bin" >> "$GITHUB_ENV"
+          echo "CLANG_DIR=$WANT" >> "$GITHUB_ENV"
+          "$PWD/$WANT/bin/clang" --version
 
       - name: Host tools
         run: sudo apt-get update && sudo apt-get install -y bison flex bc libelf-dev libssl-dev dwarves rsync
 
       - name: Configure
         run: |
-          export PATH=$PWD/clangrepo/clang-${{ inputs.clang }}/bin:$PATH
+          export PATH="$CLANG_BIN:$PATH"
           cd ksrc
           make ARCH=arm64 LLVM=1 O=out gki_defconfig
           scripts/config --file out/.config -d LOCALVERSION_AUTO
@@ -55,7 +70,7 @@ jobs:
 
       - name: Build
         run: |
-          export PATH=$PWD/clangrepo/clang-${{ inputs.clang }}/bin:$PATH
+          export PATH="$CLANG_BIN:$PATH"
           cd ksrc
           make ARCH=arm64 LLVM=1 O=out -j$(nproc) Image Image.lz4 modules 2>&1 | tee build.log
           ls -l out/arch/arm64/boot/
