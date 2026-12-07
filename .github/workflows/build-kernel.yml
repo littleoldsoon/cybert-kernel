@@ -29,16 +29,6 @@ jobs:
           git clone --depth 1 --branch MMI-W1VV36H.7-21-5 \
             https://github.com/MotorolaMobilityLLC/kernel-mtk.git ksrc
 
-      - name: Fetch kernel_device_modules (builtin include path)
-        run: |
-          # Moto's build.config.mtk.aarch64.mgk injects
-          #   DEVCIE_MODULES_INCLUDE=-I$(srctree)/$(DEVICE_MODULES_REL_DIR)/include
-          # so the factory kernel is *not* a plain GKI compile. Without this the
-          # Image is missing whatever builtin hooks live in that tree.
-          git clone --depth 1 --branch android-16-release-w1vv36h.7-21-5 \
-            https://github.com/MotorolaMobilityLLC/kernel_device_modules-6.1.git kdm
-          ls kdm/include | head
-
       - name: Fetch AOSP clang r487747c
         run: |
           mkdir clangrepo && cd clangrepo
@@ -57,20 +47,17 @@ jobs:
         run: |
           export PATH=$PWD/clangrepo/clang-${{ inputs.clang }}/bin:$PATH
           cd ksrc
-          make ARCH=arm64 LLVM=1 O=out \
-            KCFLAGS="-I$PWD/../kdm/include" gki_defconfig
+          make ARCH=arm64 LLVM=1 O=out gki_defconfig
           scripts/config --file out/.config -d LOCALVERSION_AUTO
           scripts/config --file out/.config --set-str LOCALVERSION "-android14-11-g32fd20834ef3-ab13251582"
           scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_CAKE -e NET_SCH_FQ -e NET_SCH_FQ_CODEL -e NET_SCH_INGRESS -e NET_CLS_ACT -e CRYPTO_LZ4HC -d WERROR -d LTO_NONE -d LTO_CLANG_FULL -d LTO_CLANG_THIN ${{ inputs.lto == 'thin' && '-e LTO_CLANG_THIN' || '' }} -d TRIM_UNUSED_KSYMS
-          make ARCH=arm64 LLVM=1 O=out \
-            KCFLAGS="-I$PWD/../kdm/include" olddefconfig
+          make ARCH=arm64 LLVM=1 O=out olddefconfig
 
       - name: Build
         run: |
           export PATH=$PWD/clangrepo/clang-${{ inputs.clang }}/bin:$PATH
           cd ksrc
-          make ARCH=arm64 LLVM=1 O=out -j$(nproc) \
-            KCFLAGS="-I$PWD/../kdm/include" Image Image.lz4 modules 2>&1 | tee build.log
+          make ARCH=arm64 LLVM=1 O=out -j$(nproc) Image Image.lz4 modules 2>&1 | tee build.log
           ls -l out/arch/arm64/boot/
 
       - name: Package AnyKernel3 zip
