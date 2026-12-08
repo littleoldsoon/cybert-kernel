@@ -8,7 +8,9 @@ on:
         options: ["no", "yes"]
         default: "no"
       bbr3:
-        description: "Replace tcp_bbr.c with BBRv3 from google/bbr (v3 branch)"
+        # VERIFIED UNUSABLE on 6.1.115: smoke compile fails, BBRv3 needs a newer
+        # kernel baseline (per run log). Kept only as a switch for future lts merge.
+        description: "BBRv3 (needs newer baseline; fails on 6.1.115 - leave at no)"
         type: choice
         options: ["no", "yes"]
         default: "no"
