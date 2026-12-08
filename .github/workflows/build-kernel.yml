@@ -21,13 +21,19 @@ jobs:
           # is what destroyed /data once already).
           git clone --depth 1 --filter=blob:none --branch android14-6.1-lts \
             https://android.googlesource.com/kernel/common ack
-          echo "ACK f2fs: $(grep -m1 NIDS_PER_BLOCK ack/include/linux/f2fs_fs.h)"
-          echo "ours    : $(grep -m1 NIDS_PER_BLOCK ksrc/include/linux/f2fs_fs.h)"
+          KEY='define (F2FS_BLKSIZE|NIDS_PER_BLOCK|ADDRS_PER_BLOCK|ADDRS_PER_INODE|F2FS_NODE_FOOTER_SIZE|NODE_FOOTER)'
+          before="$(grep -E "$KEY" ksrc/include/linux/f2fs_fs.h || true)"
+          after="$(grep -E "$KEY" ack/include/linux/f2fs_fs.h || true)"
+          if [ "$before" != "$after" ]; then
+            echo "--- ours ---"; echo "$before"
+            echo "--- ACK  ---"; echo "$after"
+            echo "::error::f2fs on-disk constants differ - refusing to build"
+            exit 1
+          fi
           rsync -a --delete ack/fs/f2fs/ ksrc/fs/f2fs/
           cp ack/include/linux/f2fs_fs.h ksrc/include/linux/f2fs_fs.h
           cp ack/include/trace/events/f2fs.h ksrc/include/trace/events/f2fs.h
-          grep -q "NIDS_PER_BLOCK.*1016" ksrc/include/linux/f2fs_fs.h || {
-            echo "::error::f2fs on-disk layout changed - refusing to build"; exit 1; }
+          echo "f2fs layout constants: identical (F2FS_BLKSIZE/NIDS_PER_BLOCK/ADDRS_PER_*)"
           # BBRv3 is only taken if ACK lts actually carries it.
           if grep -qiE "bbr3|BBRv3" ack/net/ipv4/tcp_bbr.c; then
             cp ack/net/ipv4/tcp_bbr.c ksrc/net/ipv4/tcp_bbr.c
