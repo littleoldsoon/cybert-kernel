@@ -34,6 +34,19 @@ jobs:
           cp ack/include/linux/f2fs_fs.h ksrc/include/linux/f2fs_fs.h
           cp ack/include/trace/events/f2fs.h ksrc/include/trace/events/f2fs.h
           echo "f2fs layout constants: identical (F2FS_BLKSIZE/NIDS_PER_BLOCK/ADDRS_PER_*)"
+          # 6.1 has no casefold "compat fallback" concept, so answer false =
+          # "fallback allowed", which is exactly the 6.1 behaviour.
+          if ! grep -q "sb_no_casefold_compat_fallback" ksrc/fs/f2fs/f2fs.h; then
+            {
+              echo ""
+              echo "/* ---- cybert compat shim (6.1.115 core) ---- */"
+              echo "static inline bool sb_no_casefold_compat_fallback(struct super_block *sb)"
+              echo "{"
+              echo "\treturn false;"
+              echo "}"
+            } >> ksrc/fs/f2fs/f2fs.h
+            echo "shim: sb_no_casefold_compat_fallback added (behaviour = 6.1)"
+          fi
           # BBRv3 is only taken if ACK lts actually carries it.
           if grep -qiE "bbr3|BBRv3" ack/net/ipv4/tcp_bbr.c; then
             cp ack/net/ipv4/tcp_bbr.c ksrc/net/ipv4/tcp_bbr.c
@@ -77,6 +90,28 @@ jobs:
           sed -n '4115,4135p' ksrc/fs/f2fs/super.c
           echo "===== bare f2fs_err(sbi) ====="
           grep -n "f2fs_err(sbi)" ksrc/fs/f2fs/super.c || true
+      - name: Smoke-compile the patched f2fs only
+        run: |
+          # Fast feedback (2-3 min) instead of a 20-minute full build, and the
+          # error text is short enough to see the real cause.
+          export PATH="$CLANG_BIN:$PATH"
+          cd ksrc
+          export KCFLAGS="-mcpu=cortex-a715"
+          set +e
+          make ARCH=arm64 LLVM=1 O=out -j"$(nproc)" \
+               fs/f2fs/super.o fs/f2fs/dir.o fs/f2fs/namei.o fs/f2fs/node.o \
+               fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/inode.o > f2fs-smoke.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" != "0" ]; then
+            echo "=== first errors ==="
+            grep -nE "error:|错误" f2fs-smoke.log | head -40 || true
+            echo "=== tail ==="; tail -20 f2fs-smoke.log || true
+            echo "::error::f2fs smoke compile failed - ACK lts f2fs does not fit 6.1.115 headers"
+            exit 1
+          fi
+          echo "f2fs smoke compile OK"
+
       - name: Build
         run: |
           export PATH="$CLANG_BIN:$PATH"
