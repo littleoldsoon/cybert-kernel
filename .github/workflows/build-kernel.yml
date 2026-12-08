@@ -117,6 +117,29 @@ jobs:
           KEY='define (F2FS_BLKSIZE|NIDS_PER_BLOCK|ADDRS_PER_BLOCK|ADDRS_PER_INODE|NODE_FOOTER)'
           grep -E "$KEY" include/linux/f2fs_fs.h
 
+      - name: Apply checkpoint-frequency fix (f2fs A)
+        if: inputs.f2fs_stable == 'yes'
+        run: |
+          set -e
+          cd ksrc
+          url=https://github.com/torvalds/linux/commit/aaf8c0b9ae04.patch
+          curl -fsSL "$url" -o /tmp/cp.patch || { echo "WARN cannot fetch patch A"; exit 0; }
+          if patch -p1 -F3 --forward --dry-run -s -i /tmp/cp.patch >/dev/null 2>&1; then
+            patch -p1 -F3 --forward -s -i /tmp/cp.patch
+            echo "patch A: APPLIED (fuzz 3)"
+          elif patch -p1 -l -F3 --forward --dry-run -s -i /tmp/cp.patch >/dev/null 2>&1; then
+            patch -p1 -l -F3 --forward -s -i /tmp/cp.patch
+            echo "patch A: APPLIED (ignore whitespace)"
+          else
+            echo "patch A: CONFLICT - skipping (will log hunks)"
+            patch -p1 -F3 --forward --dry-run -i /tmp/cp.patch 2>&1 | head -20 || true
+            exit 0
+          fi
+          echo "--- verification ---"
+          grep -n "XATTR_DIR_INO\|CP_XATTR_DIR" fs/f2fs/f2fs.h fs/f2fs/file.c | head -8 || {
+            echo "WARN patch A applied but markers missing"; }
+          grep -n "FSYNC_MODE_STRICT" fs/f2fs/xattr.c | head -3 || true
+
       - name: Smoke-compile f2fs after backport
         if: inputs.f2fs_stable == 'yes'
         run: |
@@ -125,7 +148,8 @@ jobs:
           set +e
           make ARCH=arm64 LLVM=1 O=out -j"$(nproc)" \
                fs/f2fs/super.o fs/f2fs/dir.o fs/f2fs/namei.o fs/f2fs/node.o \
-               fs/f2fs/segment.o fs/f2fs/gc.o fs/f2fs/checkpoint.o > f2fs-smoke.log 2>&1
+               fs/f2fs/segment.o fs/f2fs/gc.o fs/f2fs/checkpoint.o \
+               fs/f2fs/file.o fs/f2fs/xattr.o > f2fs-smoke.log 2>&1
           rc=$?
           set -e
           if [ "$rc" != 0 ]; then
