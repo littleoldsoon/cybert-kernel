@@ -94,7 +94,7 @@ jobs:
           : > ../stable-f2fs.log
           n=0; ok=0
           for page in 1 2; do
-            curl -fsSL "$api?path=fs/f2fs&sha=linux-6.1.y&per_page=100&page=$page" \
+            curl -fsSL "$api?path=fs/f2fs&sha=v6.1.193&per_page=100&page=$page" \
               | python3 -c 'import json,sys; [print(c["sha"], c["commit"]["message"].splitlines()[0]) for c in json.load(sys.stdin)]'
           done > ../cands.txt
           while read -r sha subj; do
@@ -181,6 +181,8 @@ jobs:
             ksrc/out/include/generated/utsrelease.h
             ksrc/out/Module.symvers
             ksrc/build.log
+            stable-f2fs.log
+            f2fs-smoke.log
             ksrc/fs/f2fs/super.c
             ksrc/fs/f2fs/f2fs.h
             ksrc/build.log
