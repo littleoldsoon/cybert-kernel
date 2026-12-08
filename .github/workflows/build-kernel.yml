@@ -1,6 +1,12 @@
 name: build-cybert-kernel
 on:
   workflow_dispatch:
+    inputs:
+      bbr3:
+        description: "Replace tcp_bbr.c with BBRv3 from google/bbr (v3 branch)"
+        type: choice
+        options: ["no", "yes"]
+        default: "yes"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -12,52 +18,6 @@ jobs:
         run: |
           git clone --depth 1 --branch MMI-W1VV36H.7-21-5 \
             https://github.com/MotorolaMobilityLLC/kernel-mtk.git ksrc
-      - name: Take f2fs from ACK android14-6.1-lts (layout-guarded)
-        run: |
-          # P2 batch: lookup_mode / node readahead / GC tuning / lock priority all
-          # live in ACK's f2fs backports. ACK lts is 6.1-based, so the on-disk
-          # layout must stay identical to our tree - that is asserted below and
-          # the job fails rather than shipping a layout change (NIDS 1016->1018
-          # is what destroyed /data once already).
-          git clone --depth 1 --filter=blob:none --branch android14-6.1-lts \
-            https://android.googlesource.com/kernel/common ack
-          KEY='define (F2FS_BLKSIZE|NIDS_PER_BLOCK|ADDRS_PER_BLOCK|ADDRS_PER_INODE|F2FS_NODE_FOOTER_SIZE|NODE_FOOTER)'
-          before="$(grep -E "$KEY" ksrc/include/linux/f2fs_fs.h || true)"
-          after="$(grep -E "$KEY" ack/include/linux/f2fs_fs.h || true)"
-          if [ "$before" != "$after" ]; then
-            echo "--- ours ---"; echo "$before"
-            echo "--- ACK  ---"; echo "$after"
-            echo "::error::f2fs on-disk constants differ - refusing to build"
-            exit 1
-          fi
-          rsync -a --delete ack/fs/f2fs/ ksrc/fs/f2fs/
-          cp ack/include/linux/f2fs_fs.h ksrc/include/linux/f2fs_fs.h
-          cp ack/include/trace/events/f2fs.h ksrc/include/trace/events/f2fs.h
-          echo "f2fs layout constants: identical (F2FS_BLKSIZE/NIDS_PER_BLOCK/ADDRS_PER_*)"
-          # 6.1 has no casefold "compat fallback" concept, so answer false =
-          # "fallback allowed", which is exactly the 6.1 behaviour.
-          if ! grep -q "sb_no_casefold_compat_fallback" ksrc/fs/f2fs/f2fs.h; then
-            {
-              echo ""
-              echo "/* ---- cybert compat shim (6.1.115 core) ---- */"
-              echo "static inline bool sb_no_casefold_compat_fallback(struct super_block *sb)"
-              echo "{"
-              echo "\treturn false;"
-              echo "}"
-            } >> ksrc/fs/f2fs/f2fs.h
-            echo "shim: sb_no_casefold_compat_fallback added (behaviour = 6.1)"
-          fi
-          # BBRv3 is only taken if ACK lts actually carries it.
-          if grep -qiE "bbr3|BBRv3" ack/net/ipv4/tcp_bbr.c; then
-            cp ack/net/ipv4/tcp_bbr.c ksrc/net/ipv4/tcp_bbr.c
-            echo "BBRv3: taken from ACK lts"
-          else
-            echo "BBRv3: not in ACK lts, keeping BBRv1"
-          fi
-          echo "=== f2fs features present ==="
-          grep -l "lookup_mode" ksrc/fs/f2fs/*.c | head -3 || true
-          grep -l "critical_task_priority" ksrc/fs/f2fs/*.c | head -3 || true
-
       - name: Fetch AOSP clang r547379 (clang 20)
         run: |
           # clone --no-checkout then sparse-set: setting cone mode before the
@@ -90,33 +50,39 @@ jobs:
           sed -n '4115,4135p' ksrc/fs/f2fs/super.c
           echo "===== bare f2fs_err(sbi) ====="
           grep -n "f2fs_err(sbi)" ksrc/fs/f2fs/super.c || true
-      - name: Smoke-compile the patched f2fs only
+      - name: Port BBRv3 (optional)
+        if: inputs.bbr3 == 'yes'
         run: |
-          # Fast feedback (2-3 min) instead of a 20-minute full build, and the
-          # error text is short enough to see the real cause.
+          set -e
+          cp ksrc/net/ipv4/tcp_bbr.c ksrc/net/ipv4/tcp_bbr.c.v1-backup
+          curl -fsSL https://raw.githubusercontent.com/google/bbr/v3/net/ipv4/tcp_bbr.c \
+            -o ksrc/net/ipv4/tcp_bbr.c
+          echo "BBRv3 source: $(wc -l < ksrc/net/ipv4/tcp_bbr.c) lines"
+          grep -m1 -i "BBR v3\|bbr3" ksrc/net/ipv4/tcp_bbr.c || true
+
+      - name: Smoke-compile tcp_bbr (fast feedback)
+        if: inputs.bbr3 == 'yes'
+        run: |
           export PATH="$CLANG_BIN:$PATH"
           cd ksrc
-          export KCFLAGS="-mcpu=cortex-a715"
           set +e
-          make ARCH=arm64 LLVM=1 O=out -j"$(nproc)" \
-               fs/f2fs/super.o fs/f2fs/dir.o fs/f2fs/namei.o fs/f2fs/node.o \
-               fs/f2fs/segment.o fs/f2fs/sysfs.o fs/f2fs/inode.o > f2fs-smoke.log 2>&1
+          make ARCH=arm64 LLVM=1 O=out net/ipv4/tcp_bbr.o > bbr-smoke.log 2>&1
           rc=$?
           set -e
           if [ "$rc" != "0" ]; then
             echo "=== first errors ==="
-            grep -nE "error:|错误" f2fs-smoke.log | head -40 || true
-            echo "=== tail ==="; tail -20 f2fs-smoke.log || true
-            echo "::error::f2fs smoke compile failed - ACK lts f2fs does not fit 6.1.115 headers"
+            grep -nE "error:|warning: implicit" bbr-smoke.log | head -30 || true
+            echo "=== tail ==="; tail -15 bbr-smoke.log || true
+            echo "::error::BBRv3 does not fit 6.1.115 headers"
             exit 1
           fi
-          echo "f2fs smoke compile OK"
+          echo "tcp_bbr.o compiled OK"
 
       - name: Build
         run: |
           export PATH="$CLANG_BIN:$PATH"
           cd ksrc
-          export KCFLAGS="-mcpu=cortex-a715"
+          export KCFLAGS="-mtune=cortex-a715"
           echo "KCFLAGS=$KCFLAGS"
           make ARCH=arm64 LLVM=1 O=out -j$(nproc) Image Image.lz4 modules 2>&1 | tee build.log
           ls -l out/arch/arm64/boot/
