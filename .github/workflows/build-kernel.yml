@@ -2,11 +2,16 @@ name: build-cybert-kernel
 on:
   workflow_dispatch:
     inputs:
+      f2fs_stable:
+        description: "Backport 6.1.y stable fs/f2fs GC/checkpoint fixes"
+        type: choice
+        options: ["no", "yes"]
+        default: "no"
       bbr3:
         description: "Replace tcp_bbr.c with BBRv3 from google/bbr (v3 branch)"
         type: choice
         options: ["no", "yes"]
-        default: "yes"
+        default: "no"
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -77,6 +82,58 @@ jobs:
             exit 1
           fi
           echo "tcp_bbr.o compiled OK"
+
+      - name: Backport 6.1.y stable f2fs fixes (GC/checkpoint, no layout change)
+        if: inputs.f2fs_stable == 'yes'
+        run: |
+          set -e
+          cd ksrc
+          api=https://api.github.com/repos/gregkh/linux/commits
+          : > ../stable-f2fs.log
+          n=0; ok=0
+          for page in 1 2; do
+            curl -fsSL "$api?path=fs/f2fs&sha=linux-6.1.y&per_page=100&page=$page" \
+              | python3 -c 'import json,sys; [print(c["sha"], c["commit"]["message"].splitlines()[0]) for c in json.load(sys.stdin)]'
+          done > ../cands.txt
+          while read -r sha subj; do
+            n=$((n+1))
+            case "$subj" in
+              *fscrypt*|*multi-device*|*folio*|*mnt_idmap*|*iomap*) echo "SKIP(api) $subj" >> ../stable-f2fs.log; continue ;;
+            esac
+            case "$subj" in
+              *f2fs*gc*|*f2fs*checkpoint*|*f2fs*iostat*|*f2fs*segment*|*f2fs*discard*|*f2fs*trim*) ;;
+              *) echo "SKIP(topic) $subj" >> ../stable-f2fs.log; continue ;;
+            esac
+            curl -fsSL "https://github.com/gregkh/linux/commit/$sha.patch" -o /tmp/p.patch || continue
+            if patch -p1 --forward --dry-run -s -i /tmp/p.patch >/dev/null 2>&1; then
+              patch -p1 --forward -s -i /tmp/p.patch >/dev/null 2>&1 && { ok=$((ok+1)); echo "APPLIED $subj" >> ../stable-f2fs.log; }
+            else
+              echo "CONFLICT $subj" >> ../stable-f2fs.log
+            fi
+          done < ../cands.txt
+          echo "=== backport summary: candidates=$n applied=$ok ==="
+          grep -c APPLIED ../stable-f2fs.log || true
+          grep -E "APPLIED|CONFLICT" ../stable-f2fs.log | head -25 || true
+          KEY='define (F2FS_BLKSIZE|NIDS_PER_BLOCK|ADDRS_PER_BLOCK|ADDRS_PER_INODE|NODE_FOOTER)'
+          grep -E "$KEY" include/linux/f2fs_fs.h
+
+      - name: Smoke-compile f2fs after backport
+        if: inputs.f2fs_stable == 'yes'
+        run: |
+          export PATH="$CLANG_BIN:$PATH"
+          cd ksrc
+          set +e
+          make ARCH=arm64 LLVM=1 O=out -j"$(nproc)" \
+               fs/f2fs/super.o fs/f2fs/dir.o fs/f2fs/namei.o fs/f2fs/node.o \
+               fs/f2fs/segment.o fs/f2fs/gc.o fs/f2fs/checkpoint.o > f2fs-smoke.log 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" != 0 ]; then
+            grep -nE "error:" f2fs-smoke.log | head -30 || true
+            echo "::error::f2fs backport broke the build"
+            exit 1
+          fi
+          echo "f2fs smoke OK after backport"
 
       - name: Build
         run: |
